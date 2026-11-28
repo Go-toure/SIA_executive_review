@@ -1,0 +1,34 @@
+# SIA executive review
+
+Standalone R script that produces the regional SIA performance review of WHO AFRO from the data of the AFRO SIA Dashboard
+(administrative coverage, LQAS, independent monitoring and the scope):
+
+- a score for every campaign round and the latest score of each country, its trend and its support group;
+- the **Chart_by_round** view: one row per country and round (latest assessable campaign), the four standards (districts that conducted LQAS against the scope, IM districts at 95% or more, LQAS accepted, timely reporting) and the children vaccinated from the admin data;
+- what drives the score, data quality as an operational risk, and a decision table;
+- outputs: an Excel workbook, the charts (PNG), a PowerPoint deck and an HTML / Markdown narrative.
+
+No data is stored in this repository: inputs are read from `AFRO-Dash/input` (newest file wins), outputs go to the output folder only.
+
+## Run
+
+From the agent (recommended, one command, output in `SIA_feedbacks/refresh_<date>`):
+
+```
+cd SIA_data_operations_and_analytics
+python tools/job_runner.py                      # keep it open
+python tools/submit_job.py run sia_review --wait 900
+```
+
+or directly:
+
+```
+Rscript sia_executive_review.R --out "C:/Users/TOURE/Documents/SIA_feedbacks/refresh_20261128" --from 2026-04-01 --to 2026-11-28
+```
+
+Options: `--from`, `--to`, `--out`, `--admin`, `--lqas`, `--zoom "Togo,Mali"`, `--title`. Without `--from/--to` the last 6 months of the data are used.
+
+Packages: dplyr, tidyr, stringr, lubridate, ggplot2, scales, purrr, tibble, forcats, readxl, openxlsx, officer, flextable, ragg.
+
+The standards (thresholds) are working defaults in the `CFG` block at the top of the script, to be confirmed by the technical team.
+Report dates that fall before the campaign ("date error") are corrected when the cause is a wrong year and the campaign calendar (`lookup.xlsx`) confirms the campaign date.
