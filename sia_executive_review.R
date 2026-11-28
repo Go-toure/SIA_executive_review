@@ -749,6 +749,64 @@ ch_heat_rounds <- function(ct, long, countries = NULL) {
 }
 
 # The same picture as a table for Excel: same rows in the same order, one coloured cell per standard (green = met, red = missed), the children vaccinated with a bar
+# ---- Summary of the SIAs in the region: one row per country, Round 1-5 side by side (same rounds as Chart_by_round): target population, children vaccinated, IM districts at 95% or more, LQAS accepted
+siatype <- function(resp) ifelse(grepl("(^|[-_ ])S-?NID", resp, ignore.case = TRUE), "sNID", ifelse(grepl("NID", resp, ignore.case = TRUE), "NID", ""))
+summary_by_country_sheet <- function(wb, name, ct, long, camp) {
+  library(openxlsx)
+  d <- heat_rounds_data(ct, long)
+  if (!nrow(d)) return(invisible(FALSE))
+  rn <- suppressWarnings(as.integer(gsub("[^0-9]", "", as.character(d$Round_Add))))
+  d$rnd <- rn
+  base <- d %>% mutate(rnd = rn) %>% distinct(key, country, Response, rnd, vac_all) %>% filter(!is.na(rnd), rnd >= 1, rnd <= 5) %>%
+    left_join(camp %>% select(key, pop_total), by = "key") %>% mutate(type = siatype(Response))
+  if (!nrow(base)) return(invisible(FALSE))
+  val <- function(id) d %>% filter(.data$id == !!id) %>% select(key, value, result)
+  lq <- val("LQ2"); im <- val("COV1")
+  countries <- sort(unique(base$country)); ci <- order(tolower(countries)); countries <- countries[ci]
+  R <- 1:5; groups <- c("Target Population", "Children vaccinated (Polio)", sprintf("IM districts at ≥ 95%% (%%, target ≥ %g)", CFG$share_ge95_std), sprintf("LQAS accepted %%, target ≥ %g", CFG$lqas_pass_std))
+  addWorksheet(wb, name, tabColour = COL$green)
+  col_nid <- "#DCE9F2"; col_snid <- "#FCE4D6"
+  writeData(wb, name, "note:", startRow = 2, startCol = 2); writeData(wb, name, "sNIDs", startRow = 2, startCol = 3); writeData(wb, name, "NIDs", startRow = 2, startCol = 4)
+  addStyle(wb, name, createStyle(fgFill = col_snid, halign = "center"), rows = 2, cols = 3); addStyle(wb, name, createStyle(fgFill = col_nid, halign = "center"), rows = 2, cols = 4)
+  hs <- createStyle(fontColour = "white", fgFill = COL$navy, textDecoration = "bold", halign = "center", valign = "center", wrapText = TRUE)
+  writeData(wb, name, "Country", startRow = 3, startCol = 1); addStyle(wb, name, hs, rows = 3, cols = 1)
+  for (g in seq_along(groups)) {
+    c0 <- 2 + (g - 1) * 5
+    writeData(wb, name, groups[g], startRow = 3, startCol = c0); mergeCells(wb, name, cols = c0:(c0 + 4), rows = 3)
+    addStyle(wb, name, hs, rows = 3, cols = c0:(c0 + 4), gridExpand = TRUE)
+    writeData(wb, name, as.data.frame(t(paste("Round", R)), stringsAsFactors = FALSE), startRow = 4, startCol = c0, colNames = FALSE)
+    addStyle(wb, name, createStyle(textDecoration = "bold", halign = "center"), rows = 4, cols = c0:(c0 + 4), gridExpand = TRUE)
+  }
+  setRowHeights(wb, name, rows = 3, heights = 40)
+  sty <- list(Yes = createStyle(fgFill = "#CFE6DB", fontColour = "#1E5C45", textDecoration = "bold", halign = "center", numFmt = '0"%"'),
+              No = createStyle(fgFill = "#F3CBD5", fontColour = "#8E1F3F", textDecoration = "bold", halign = "center", numFmt = '0"%"'),
+              na = createStyle(fgFill = "#F2F4F1", fontColour = "#8A9693", textDecoration = "italic", halign = "center"))
+  for (i in seq_along(countries)) {
+    r <- 4 + i; cn <- countries[i]
+    writeData(wb, name, cn, startRow = r, startCol = 1)
+    for (k in R) {
+      b <- base %>% filter(country == cn, rnd == k) %>% slice(1)
+      if (!nrow(b)) next
+      if (!is.na(b$pop_total) && b$pop_total > 0) {
+        writeData(wb, name, round(b$pop_total), startRow = r, startCol = 1 + k)
+        addStyle(wb, name, createStyle(numFmt = "#,##0", fgFill = if (b$type == "sNID") col_snid else if (b$type == "NID") col_nid else NULL), rows = r, cols = 1 + k)
+      }
+      if (!is.na(b$vac_all)) { writeData(wb, name, round(b$vac_all), startRow = r, startCol = 6 + k); addStyle(wb, name, createStyle(numFmt = "#,##0"), rows = r, cols = 6 + k) }
+      for (g in 3:4) {
+        x <- (if (g == 3) im else lq) %>% filter(key == b$key) %>% slice(1); cl <- 1 + (g - 1) * 5 + k
+        if (!nrow(x) || is.na(x$value) || identical(x$result, "N/E")) { writeData(wb, name, if (nrow(x) && identical(x$result, "N/E")) "N/E" else "no data", startRow = r, startCol = cl); addStyle(wb, name, sty$na, rows = r, cols = cl) }
+        else { writeData(wb, name, round(x$value, 1), startRow = r, startCol = cl); addStyle(wb, name, sty[[if (identical(x$result, "Yes")) "Yes" else "No"]], rows = r, cols = cl) }
+      }
+    }
+  }
+  nr <- 4 + length(countries)
+  writeData(wb, name, "Rounds of each country's latest assessable campaign (as in Chart_by_round). Target population = districts with target and vaccinated figures. Green = standard met, red = missed, grey = no data or not evaluable.", startRow = nr + 2, startCol = 1)
+  addStyle(wb, name, createStyle(fontColour = "#5A6B68", textDecoration = "italic"), rows = nr + 2, cols = 1)
+  setColWidths(wb, name, cols = 1:21, widths = c(20, rep(14, 20)))
+  freezePane(wb, name, firstActiveRow = 5, firstActiveCol = 2); showGridLines(wb, name, FALSE)
+  invisible(TRUE)
+}
+
 heat_rounds_sheet <- function(wb, name, ct, long) {
   library(openxlsx)
   p <- ch_heat_rounds(ct, long); if (is.null(p)) return(invisible(FALSE))
@@ -1050,6 +1108,7 @@ write_workbook <- function(res, file) {
         `Latest campaign` = latest_response, Round = latest_round, `Latest date` = latest_date, `Evaluable campaigns` = n_eval, `Campaigns in period` = n_campaigns,
         Evidence = latest_evidence, Segment = segment, `Needs validation` = ifelse(needs_validation, "Yes", ""), `Indicators not met (latest)` = failed), c(22, 10, 14, 11, 24, 10, 9, 36, 8, 12, 11, 11, 10, 20, 11, 70))
   tryCatch(heat_rounds_sheet(wb, "Chart_by_round", res$country, res$long), error = function(e) msg("Sheet Chart_by_round not written:", conditionMessage(e)))
+  tryCatch(summary_by_country_sheet(wb, "Summary_by_country", res$country, res$long, res$camp), error = function(e) msg("Sheet Summary_by_country not written:", conditionMessage(e)))
   add("Campaign_scores", res$camp %>% transmute(Country = country, Response, Round = Round_Add, Date = date, Period = period, Vaccine = vaccine, Districts = n_districts, Status = status, Score = score,
         `Indicators met` = n_yes, `Not met` = n_no, `N/E` = n_ne, Evidence = evidence, `Coverage %` = round(cov_total, 1), `Districts >= std % (admin, reference)` = round(share_ge95, 1), `IM districts` = im_n, `IM districts >= std` = im_n95, `IM districts >= std %` = round(im_share95, 1), `IM link` = im_src,
         `Districts < low %` = round(share_low, 1), `Complete %` = round(complete, 1), `Implausible %` = round(implaus, 1), `Median report delay (d)` = med_delay,
