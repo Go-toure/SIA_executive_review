@@ -437,7 +437,7 @@ score_campaigns <- function(units, lqas, prefixes, lqas_max, scope = NULL, im = 
 
   # COV1 comes from the independent monitoring (IM) data: share of the monitored districts whose IM coverage (finger-marked / present) reaches the coverage standard.
   # Link 1: same country + campaign code + round. Link 2 (campaigns still without IM): IM of the same country and round dated around the campaign, from a campaign code not already linked.
-  camp$im_n <- NA_integer_; camp$im_n95 <- NA_integer_; camp$im_share95 <- NA_real_; camp$im_src <- NA_character_
+  camp$im_n <- NA_integer_; camp$im_n95 <- NA_integer_; camp$im_share95 <- NA_real_; camp$im_src <- NA_character_; camp$im_grp <- NA_character_
   if (!is.null(im) && nrow(im)) {
     imx <- im %>% mutate(ctry = toupper(str_squish(country)), rs = norm_resp(response), rn = round_num(round)) %>% filter(is.finite(present), present > 0)
     cc <- toupper(str_squish(camp$Country)); crs <- norm_resp(camp$Response); crn <- round_num(camp$Round_Add)
@@ -449,9 +449,24 @@ score_campaigns <- function(units, lqas, prefixes, lqas_max, scope = NULL, im = 
       z <- imx %>% filter(ctry == cc[i], rn == crn[i], !is.na(im_date), im_date >= camp$date[i] - 7, im_date <= camp$date[i] + 75) %>% anti_join(claimed, by = c("ctry", "rs", "rn"))
       if (nrow(z)) pick[[i]] <- list(z = z, src = "country, round and date")
     }
+    # Link 3 (campaigns still without IM): the closest IM group of the same country dated around the campaign, whatever its campaign code or round number
+    # (generic names such as SNID / NID / OBR, another round numbering). Never takes a group already linked; flagged "verify" in sheet Data_completeness.
+    used <- tibble(ctry = character(), rs = character(), rn = integer())
+    for (p in pick[!map_lgl(pick, is.null)]) used <- bind_rows(used, p$z %>% distinct(ctry, rs, rn))
+    todo <- which(map_lgl(pick, is.null)); todo <- todo[order(camp$date[todo])]
+    for (i in todo) {
+      z <- imx %>% filter(ctry == cc[i], !is.na(im_date), im_date >= camp$date[i] - 21, im_date <= camp$date[i] + 75) %>% anti_join(used, by = c("ctry", "rs", "rn"))
+      if (!nrow(z)) next
+      g <- z %>% group_by(rs, rn) %>% summarise(n = n_distinct(district), dd = abs(as.numeric(median(im_date) - camp$date[i])), .groups = "drop")
+      g <- g %>% filter(n >= min(3, max(g$n)), n >= 0.3 * max(g$n)) %>% arrange(dd, desc(n))
+      if (!nrow(g)) next
+      zz <- z %>% filter(rs == g$rs[1], rn == g$rn[1])
+      pick[[i]] <- list(z = zz, src = "country and date only (code and round differ): verify")
+      used <- bind_rows(used, zz %>% distinct(ctry, rs, rn))
+    }
     for (i in seq_len(nrow(camp))) if (!is.null(pick[[i]])) {
       dd <- pick[[i]]$z %>% group_by(district) %>% summarise(cv = sum(vaccinated, na.rm = TRUE) / sum(present, na.rm = TRUE), .groups = "drop")
-      camp$im_n[i] <- nrow(dd); camp$im_n95[i] <- sum(dd$cv >= CFG$cov_std / 100, na.rm = TRUE); camp$im_share95[i] <- 100 * camp$im_n95[i] / camp$im_n[i]; camp$im_src[i] <- pick[[i]]$src
+      camp$im_n[i] <- nrow(dd); camp$im_n95[i] <- sum(dd$cv >= CFG$cov_std / 100, na.rm = TRUE); camp$im_share95[i] <- 100 * camp$im_n95[i] / camp$im_n[i]; camp$im_src[i] <- pick[[i]]$src; camp$im_grp[i] <- paste(camp$Country[i] |> toupper() |> str_squish(), pick[[i]]$z$rs[1], pick[[i]]$z$rn[1])
     }
     camp$im_src[is.na(camp$im_src)] <- "no IM result found"
   } else { camp$im_share95 <- camp$share_ge95; camp$im_src <- "administrative data (no IM file)" }
@@ -801,6 +816,40 @@ campaign_geography <- function(units, prov_path, dist_path, min_share = 1) {
   })
   bind_rows(rows)
 }
+# ---- Data completeness: for every campaign round, what was found for the target, the vaccinated children, the IM and the LQAS, how it was linked, and the data that exist in the source
+# files for the same country and dates but were not linked (a different campaign code or round number). Meant to catch a "no data" that is not really missing.
+data_completeness <- function(camp, lqas, im) {
+  byc <- isTRUE(getOption("sia_lqas_by_country"))
+  rows <- camp %>% filter(!small)
+  imx <- if (!is.null(im) && nrow(im)) im %>% mutate(ctry = toupper(str_squish(country)), rn = round_num(round)) %>% filter(is.finite(present), present > 0, !is.na(im_date)) else NULL
+  lqx <- if (!is.null(lqas) && nrow(lqas)) lqas %>% filter(!is.na(lqas_date)) %>% mutate(ctry = toupper(str_squish(lq_country)), rn = round_num(Round_Add)) else NULL
+  cand_im <- function(i) {
+    if (is.null(imx)) return("")
+    z <- imx %>% filter(ctry == toupper(str_squish(rows$Country[i])), im_date >= rows$date[i] - 30, im_date <= rows$date[i] + 120, !paste(ctry, norm_resp(response), rn) %in% rows$im_grp) %>% group_by(response, rn) %>% summarise(n = n_distinct(district), d = min(im_date), .groups = "drop") %>% arrange(d)
+    if (!nrow(z)) return("")
+    paste(head(sprintf("%s Rnd%s (%d districts, %s)", z$response, z$rn, z$n, format(z$d)), 4), collapse = " | ")
+  }
+  cand_lq <- function(i) {
+    if (is.null(lqx)) return("")
+    z <- lqx %>% filter(ctry == toupper(str_squish(rows$Country[i])), lqas_date >= rows$date[i] - 14, lqas_date <= rows$date[i] + 120, !key %in% na.omit(rows$lkey[!is.na(rows$lq_pass)])) %>% group_by(Response, rn) %>% summarise(n = n(), d = min(lqas_date), .groups = "drop") %>% arrange(d)
+    if (!nrow(z)) return("")
+    paste(head(sprintf("%s Rnd%s (%d lots, %s)", z$Response, z$rn, z$n, format(z$d)), 4), collapse = " | ")
+  }
+  lq_src <- ifelse(is.na(rows$lq_lots), NA_character_, ifelse(grepl("^~", rows$lkey), "same month in the code + round", ifelse(rows$lkey == paste0(if (byc) paste0(toupper(str_squish(rows$Country)), "#") else "", norm_resp(rows$Response), "|", round_num(rows$Round_Add)), "campaign code + round", "country and date window: verify")))
+  out <- rows %>% transmute(Country = country, Campaign = Response, Round = Round_Add, Date = date, Districts = n_districts,
+    `Target population` = ifelse(!is.na(pop_total) & pop_total > 0, "found", "MISSING in admin data"),
+    `Vaccinated` = ifelse(!is.na(vac_all), "found", "MISSING in admin data"),
+    `Admin districts complete %` = round(complete),
+    `IM` = ifelse(!is.na(im_share95), paste0("found, ", im_n, " districts: ", im_src), "no IM linked"),
+    `LQAS` = ifelse(!is.na(lq_pass), paste0("found, ", lq_lots, " lots: ", lq_src), ifelse(lq_expected, "no LQAS linked (due)", "not yet due")))
+  out$`IM data of the country around these dates, not linked` <- vapply(seq_len(nrow(rows)), function(i) if (is.na(rows$im_share95[i])) cand_im(i) else "", character(1))
+  out$`LQAS data of the country around these dates, not linked` <- vapply(seq_len(nrow(rows)), function(i) if (is.na(rows$lq_pass[i])) cand_lq(i) else "", character(1))
+  out$`To check` <- ifelse(grepl("MISSING", out$`Target population`) | grepl("MISSING", out$Vaccinated), "admin figures missing",
+    ifelse(nzchar(out$`IM data of the country around these dates, not linked`) | nzchar(out$`LQAS data of the country around these dates, not linked`), "data exist under another code or round: check the link",
+    ifelse(grepl("verify", out$IM) | grepl("verify", out$LQAS), "linked by date only: verify", "")))
+  out %>% arrange(desc(nzchar(`To check`)), Country, Date)
+}
+
 # ---- Pending admin data: districts in the scope of a campaign round that has already started (round start date inside the period) but has no admin record yet,
 # or a record without the vaccinated figure. Scope file (districts planned per round) compared with the admin file.
 pending_admin <- function(adm, scope, from, to, asof) {
@@ -1193,6 +1242,7 @@ write_workbook <- function(res, file) {
         Evidence = latest_evidence, Segment = segment, `Needs validation` = ifelse(needs_validation, "Yes", ""), `Indicators not met (latest)` = failed), c(22, 10, 14, 11, 24, 10, 9, 36, 8, 12, 11, 11, 10, 20, 11, 70))
   tryCatch(heat_rounds_sheet(wb, "Chart_by_round", res$country, res$long), error = function(e) msg("Sheet Chart_by_round not written:", conditionMessage(e)))
   tryCatch(summary_by_country_sheet(wb, "Summary_by_country", res$country, res$long, res$camp, res$geo), error = function(e) msg("Sheet Summary_by_country not written:", conditionMessage(e)))
+  if (!is.null(res$completeness) && nrow(res$completeness)) tryCatch(add("Data_completeness", res$completeness, c(18, 34, 9, 12, 10, 22, 22, 12, 46, 46, 60, 60, 44)), error = function(e) msg("Sheet Data_completeness not written:", conditionMessage(e)))
   if (!is.null(res$pending) && nrow(res$pending$rounds)) tryCatch({
       add("Pending_admin_data", res$pending$rounds, c(18, 34, 9, 12, 11, 11, 11, 15, 12, 11, 10, 16, 20, 16))
       add("Pending_admin_districts", res$pending$districts, c(18, 34, 9, 12, 11, 24, 30, 32))
@@ -1676,6 +1726,8 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   if (!is.null(pend)) msg(sprintf("Pending admin data: %d districts in %d rounds with an admin record missing or without vaccinated figure", nrow(pend$districts), sum(pend$rounds$`Pending districts` > 0)))
   if (!is.null(geo)) msg(sprintf("Campaign geography: %d rounds, %d NID (all provinces), %d sNID (some provinces), %d not verified", nrow(geo), sum(geo$geo_type == "NID"), sum(geo$geo_type == "sNID"), sum(geo$geo_type == "")))
   camp <- sc$camp; long <- sc$long
+  compl <- tryCatch(data_completeness(camp, lqas, im), error = function(e) { msg("Data completeness table could not be built:", conditionMessage(e)); NULL })
+  if (!is.null(compl)) msg(sprintf("Data completeness: %d rounds, %d to check (%d with admin figures missing, %d with IM or LQAS under another code or round, %d linked by date only)", nrow(compl), sum(nzchar(compl$`To check`)), sum(compl$`To check` == "admin figures missing"), sum(grepl("another code", compl$`To check`)), sum(grepl("date only", compl$`To check`))))
   ct <- country_table(camp, long); pt <- period_tables(camp, long)
   K <- make_key_numbers(camp, units, ct, pt, from, to, lqas_max, long)
   zoom <- zoom %||% CFG$zoom_countries
@@ -1684,7 +1736,7 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   lt <- lqas_tables(lqas, camp, zoom, from, to, lookup)
   res <- list(title = CFG$title, admin_file = admin_path, lqas_file = if (is.na(lqas_path)) NULL else lqas_path, scope_file = if (is.na(scope_path) || is.null(scope)) NULL else scope_path, im_file = if (is.na(im_path) || is.null(im)) NULL else im_path, lookup_file = if (is.na(lk_path) || is.null(lookup)) NULL else lk_path, calendar = lookup, imq = im_quadrants(im, from, to), K = K, camp = camp, long = long, units = units, date_fixes = date_fixes,
               country = ct, periods = pt, messages = make_messages(K, ct, pt), decisions = make_decisions(ct, K), segments = segment_table(ct), lqas_t = lt, zoom = zoom, lqas_unmatched = NULL)
-  res$geo <- geo; res$pending <- pend
+  res$geo <- geo; res$pending <- pend; res$completeness <- compl
   msg(sprintf("%d campaign rounds (%d evaluable, %d N/E, %d too small) in %d countries", K$n_campaigns, K$n_eval, K$n_ne, K$n_small, K$n_countries))
 
   span <- sprintf("%s to %s", format(from, "%b %Y"), format(to, "%b %Y"))
