@@ -834,16 +834,13 @@ pending_admin <- function(adm, scope, from, to, asof) {
 siatype <- function(resp) ifelse(grepl("(^|[-_ ])S-?NID", resp, ignore.case = TRUE), "sNID", ifelse(grepl("NID", resp, ignore.case = TRUE), "NID", ""))   # what the campaign code says: shown for comparison only
 summary_by_country_sheet <- function(wb, name, ct, long, camp, geo = NULL) {
   library(openxlsx)
-  d <- heat_rounds_data(ct, long)
-  if (!nrow(d)) return(invisible(FALSE))
-  rn <- suppressWarnings(as.integer(gsub("[^0-9]", "", as.character(d$Round_Add))))
-  d$rnd <- rn
-  base <- d %>% mutate(rnd = rn) %>% distinct(key, country, Response, rnd, vac_all) %>% filter(!is.na(rnd), rnd >= 1, rnd <= 5) %>%
-    left_join(camp %>% select(key, pop_total), by = "key") %>%
+  # every campaign round of the period (not only the latest campaign), in date order; a country with more than 5 rounds shows its 5 most recent ones as Round 1-5
+  base <- camp %>% filter(!small) %>% transmute(key, country, Response, Round_Add, date, pop_total, vac_all) %>%
+    arrange(country, date, Response, Round_Add) %>% group_by(country) %>% slice_tail(n = 5) %>% mutate(rnd = row_number()) %>% ungroup() %>%
     left_join(if (is.null(geo)) tibble(key = character(), geo_type = character(), provinces_took_part = integer(), provinces_total = integer()) else geo %>% select(key, geo_type, provinces_took_part, provinces_total), by = "key") %>%
     mutate(type = ifelse(is.na(geo_type), "", geo_type))
   if (!nrow(base)) return(invisible(FALSE))
-  val <- function(id) d %>% filter(.data$id == !!id) %>% select(key, value, result)
+  val <- function(id) long %>% filter(.data$id == !!id) %>% select(key, value, result)
   lq <- val("LQ2"); im <- val("COV1")
   countries <- sort(unique(base$country)); ci <- order(tolower(countries)); countries <- countries[ci]
   R <- 1:5; groups <- c("Target Population", "Children vaccinated (Polio)", sprintf("IM districts at ≥ 95%% (%%, target ≥ %g)", CFG$share_ge95_std), sprintf("LQAS accepted %%, target ≥ %g", CFG$lqas_pass_std))
@@ -873,7 +870,7 @@ summary_by_country_sheet <- function(wb, name, ct, long, camp, geo = NULL) {
       if (!is.na(b$pop_total) && b$pop_total > 0) {
         writeData(wb, name, round(b$pop_total), startRow = r, startCol = 1 + k)
         addStyle(wb, name, createStyle(numFmt = "#,##0", fgFill = if (b$type == "sNID") col_snid else if (b$type == "NID") col_nid else NULL), rows = r, cols = 1 + k)
-        if (!is.na(b$provinces_total) && b$provinces_total > 0) tryCatch(writeComment(wb, name, col = 1 + k, row = r, comment = createComment(sprintf("%s: %d of %d provinces took part", if (nzchar(b$type)) b$type else "NID/sNID not verified", b$provinces_took_part, b$provinces_total), author = "SIA review", visible = FALSE)), error = function(e) NULL)
+        tryCatch(writeComment(wb, name, col = 1 + k, row = r, comment = createComment(paste0(b$Response, " | ", b$Round_Add, " | ", format(b$date), if (!is.na(b$provinces_total) && b$provinces_total > 0) sprintf("\n%s: %d of %d provinces took part", if (nzchar(b$type)) b$type else "NID/sNID not verified", b$provinces_took_part, b$provinces_total) else ""), author = "SIA review", visible = FALSE)), error = function(e) NULL)
       }
       if (!is.na(b$vac_all)) { writeData(wb, name, round(b$vac_all), startRow = r, startCol = 6 + k); addStyle(wb, name, createStyle(numFmt = "#,##0"), rows = r, cols = 6 + k) }
       for (g in 3:4) {
@@ -884,7 +881,7 @@ summary_by_country_sheet <- function(wb, name, ct, long, camp, geo = NULL) {
     }
   }
   nr <- 4 + length(countries)
-  writeData(wb, name, "Rounds of each country's latest assessable campaign (as in Chart_by_round). Target population = districts with target and vaccinated figures. Green = standard met, red = missed, grey = no data or not evaluable. Target population cell colour: NID = every province of the country took part, sNID = only some provinces (provinces in the admin data compared with the provinces shapefile; hover a cell for the count; no colour = could not be verified, see sheet Campaign_geography).", startRow = nr + 2, startCol = 1)
+  writeData(wb, name, "All campaign rounds of the period, in date order (Round 1 = earliest; at most the 5 most recent per country; hover a Target Population cell for the campaign code and date). Target population = districts with target and vaccinated figures. Green = standard met, red = missed, grey = no data or not evaluable. Target population cell colour: NID = every province of the country took part, sNID = only some provinces (provinces in the admin data compared with the provinces shapefile; hover a cell for the count; no colour = could not be verified, see sheet Campaign_geography).", startRow = nr + 2, startCol = 1)
   addStyle(wb, name, createStyle(fontColour = "#5A6B68", textDecoration = "italic"), rows = nr + 2, cols = 1)
   setColWidths(wb, name, cols = 1:21, widths = c(20, rep(14, 20)))
   freezePane(wb, name, firstActiveRow = 5, firstActiveCol = 2); showGridLines(wb, name, FALSE)
