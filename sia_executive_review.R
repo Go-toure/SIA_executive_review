@@ -231,7 +231,9 @@ load_scope <- function(path) {
   if (length(setdiff(need, names(x)))) { msg("Scope file lacks column(s):", paste(setdiff(need, names(x)), collapse = ", ")); return(NULL) }
   rn <- if ("roundNumber" %in% names(x)) x$roundNumber else NA
   tibble(sc_country = canon_country(x$country), sc_resp = norm_resp(x$response), sc_round = round_num(rn),
-         sc_ym = resp_ym(x$response), dn = normd(x$district)) %>% filter(!is.na(dn), dn != "") %>% distinct()
+         sc_ym = resp_ym(x$response), dn = normd(x$district),
+         sc_campaign = as.character(x$response), sc_roundlab = as.character(rn), sc_province = as.character(if ("province" %in% names(x)) x$province else NA), sc_district = as.character(x$district),
+         sc_start = if ("round_start_date" %in% names(x)) as_date_safe(x$round_start_date) else as.Date(NA)) %>% filter(!is.na(dn), dn != "") %>% distinct()
 }
 
 # independent monitoring (IM) records of the dashboard: one row per district and IM round
@@ -787,6 +789,36 @@ campaign_geography <- function(units, prov_path, dist_path, min_share = 1) {
   })
   bind_rows(rows)
 }
+# ---- Pending admin data: districts in the scope of a campaign round that has already started (round start date inside the period) but has no admin record yet,
+# or a record without the vaccinated figure. Scope file (districts planned per round) compared with the admin file.
+pending_admin <- function(adm, scope, from, to, asof) {
+  if (is.null(scope) || !"sc_start" %in% names(scope) || all(is.na(scope$sc_start))) stop("the scope file is missing or has no round start dates")
+  s <- scope %>% filter(!is.na(sc_start), sc_start >= from, sc_start <= to, sc_start <= asof, !is.na(sc_round)) %>%
+    distinct(sc_country, sc_resp, sc_round, sc_campaign, sc_roundlab, sc_start, sc_province, sc_district, dn)
+  a <- adm %>% filter(!is.na(Response), Response != "") %>%
+    transmute(sc_country = toupper(str_squish(Country)), sc_resp = norm_resp(Response), sc_round = round_num(Round_Add), dn = normd(District), got_vacc = !is.na(Vacc)) %>%
+    group_by(sc_country, sc_resp, sc_round, dn) %>% summarise(n_rec = n(), got_vacc = any(got_vacc), .groups = "drop")
+  d <- s %>% left_join(a, by = c("sc_country", "sc_resp", "sc_round", "dn")) %>%
+    mutate(status = case_when(is.na(n_rec) ~ "No admin record", !got_vacc ~ "Record without vaccinated figure", TRUE ~ "Reported"),
+           days = as.numeric(asof - sc_start))
+  rnd <- d %>% group_by(sc_country, sc_resp, sc_round) %>% summarise(
+      Campaign = first(sc_campaign), Round = first(sc_roundlab), `Round start` = min(sc_start), `Days since start` = min(days),
+      `Districts in scope` = n_distinct(dn), `Reported` = n_distinct(dn[status == "Reported"]),
+      `Record without vaccinated figure` = n_distinct(dn[status == "Record without vaccinated figure"]), `No admin record` = n_distinct(dn[status == "No admin record"]), .groups = "drop") %>%
+    mutate(`Pending districts` = `Record without vaccinated figure` + `No admin record`, `Pending %` = round(100 * `Pending districts` / `Districts in scope`),
+           Status = ifelse(Reported == 0, "Nothing received", ifelse(`Pending districts` == 0, "Complete", "Partly received")))
+  # admin districts of the round that are not in the scope: a high number means the district names do not match between the two files
+  extra <- a %>% inner_join(s %>% distinct(sc_country, sc_resp, sc_round), by = c("sc_country", "sc_resp", "sc_round")) %>% anti_join(s %>% distinct(sc_country, sc_resp, sc_round, dn), by = c("sc_country", "sc_resp", "sc_round", "dn")) %>%
+    count(sc_country, sc_resp, sc_round, name = "Admin districts not found in scope")
+  other <- a %>% distinct(sc_country, sc_resp) %>% mutate(other_rounds = TRUE)
+  rnd <- rnd %>% left_join(other, by = c("sc_country", "sc_resp")) %>% mutate(`Admin data for another round of this campaign` = ifelse(is.na(other_rounds), "no", "yes")) %>% select(-other_rounds)
+  rnd <- rnd %>% left_join(extra, by = c("sc_country", "sc_resp", "sc_round")) %>% mutate(`Admin districts not found in scope` = ifelse(is.na(`Admin districts not found in scope`), 0L, `Admin districts not found in scope`),
+           Country = nice_country(sc_country)) %>% arrange(desc(`Pending %`), Country, `Round start`) %>%
+    select(Country, Campaign, Round, `Round start`, `Days since start`, `Districts in scope`, Reported, `Record without vaccinated figure`, `No admin record`, `Pending districts`, `Pending %`, Status, `Admin data for another round of this campaign`, `Admin districts not found in scope`)
+  det <- d %>% filter(status != "Reported") %>% transmute(Country = nice_country(sc_country), Campaign = sc_campaign, Round = sc_roundlab, `Round start` = sc_start, `Days since start` = days, Province = sc_province, District = sc_district, Status = status) %>%
+    arrange(Country, Campaign, Round, Province, District)
+  list(rounds = rnd, districts = det, asof = asof)
+}
 siatype <- function(resp) ifelse(grepl("(^|[-_ ])S-?NID", resp, ignore.case = TRUE), "sNID", ifelse(grepl("NID", resp, ignore.case = TRUE), "NID", ""))   # what the campaign code says: shown for comparison only
 summary_by_country_sheet <- function(wb, name, ct, long, camp, geo = NULL) {
   library(openxlsx)
@@ -1149,6 +1181,11 @@ write_workbook <- function(res, file) {
         Evidence = latest_evidence, Segment = segment, `Needs validation` = ifelse(needs_validation, "Yes", ""), `Indicators not met (latest)` = failed), c(22, 10, 14, 11, 24, 10, 9, 36, 8, 12, 11, 11, 10, 20, 11, 70))
   tryCatch(heat_rounds_sheet(wb, "Chart_by_round", res$country, res$long), error = function(e) msg("Sheet Chart_by_round not written:", conditionMessage(e)))
   tryCatch(summary_by_country_sheet(wb, "Summary_by_country", res$country, res$long, res$camp, res$geo), error = function(e) msg("Sheet Summary_by_country not written:", conditionMessage(e)))
+  if (!is.null(res$pending) && nrow(res$pending$rounds)) tryCatch({
+      add("Pending_admin_data", res$pending$rounds, c(18, 34, 9, 12, 11, 11, 11, 15, 12, 11, 10, 16, 20, 16))
+      add("Pending_admin_districts", res$pending$districts, c(18, 34, 9, 12, 11, 24, 30, 32))
+      writeData(wb, "Pending_admin_data", sprintf("Districts of the scope (Scope file) of rounds that started between %s and %s (as of %s) with no admin record, or a record without the number vaccinated. \"Nothing received\" with admin data for another round of the same campaign = the round may not have taken place or is labelled differently. A high \"not found in scope\" count = district names differ between the scope and admin files. List of districts: sheet Pending_admin_districts.", format(K$from), format(K$to), format(res$pending$asof)), startRow = nrow(res$pending$rounds) + 3, startCol = 1)
+    }, error = function(e) msg("Sheet Pending_admin_data not written:", conditionMessage(e)))
   if (!is.null(res$geo) && nrow(res$geo)) tryCatch(add("Campaign_geography", res$camp %>% select(key, Country = country, Campaign = Response, Round = Round_Add) %>% inner_join(res$geo, by = "key") %>% arrange(Country, Campaign, Round) %>%
         transmute(Country, Campaign, Round, `Type (geography)` = ifelse(geo_type == "", "not verified", geo_type), `Provinces in the country` = provinces_total, `Provinces that took part` = provinces_took_part, `Share %` = round(100 * share), `Districts in the data` = districts_in_data, `Districts found on the map` = districts_matched, `Type named in the campaign code` = siatype(Campaign), `Provinces not covered` = provinces_not_covered), c(18, 34, 9, 14, 12, 12, 9, 12, 12, 16, 70)),
       error = function(e) msg("Sheet Campaign_geography not written:", conditionMessage(e)))
@@ -1623,6 +1660,8 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   sc <- score_campaigns(units, lqas, prefixes, lqas_max, scope, im)
   geo <- tryCatch(campaign_geography(units, find_input(NULL, "africa_provinces_simplified.rds", dirs), find_input(NULL, "africa_districts_simplified.rds", dirs), CFG$nid_min_share),
                   error = function(e) { msg("NID / sNID could not be determined from the geography:", conditionMessage(e)); NULL })
+  pend <- tryCatch(pending_admin(adm, scope, from, to, min(to, Sys.Date())), error = function(e) { msg("Pending admin data could not be built:", conditionMessage(e)); NULL })
+  if (!is.null(pend)) msg(sprintf("Pending admin data: %d districts in %d rounds with an admin record missing or without vaccinated figure", nrow(pend$districts), sum(pend$rounds$`Pending districts` > 0)))
   if (!is.null(geo)) msg(sprintf("Campaign geography: %d rounds, %d NID (all provinces), %d sNID (some provinces), %d not verified", nrow(geo), sum(geo$geo_type == "NID"), sum(geo$geo_type == "sNID"), sum(geo$geo_type == "")))
   camp <- sc$camp; long <- sc$long
   ct <- country_table(camp, long); pt <- period_tables(camp, long)
@@ -1633,7 +1672,7 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   lt <- lqas_tables(lqas, camp, zoom, from, to, lookup)
   res <- list(title = CFG$title, admin_file = admin_path, lqas_file = if (is.na(lqas_path)) NULL else lqas_path, scope_file = if (is.na(scope_path) || is.null(scope)) NULL else scope_path, im_file = if (is.na(im_path) || is.null(im)) NULL else im_path, lookup_file = if (is.na(lk_path) || is.null(lookup)) NULL else lk_path, calendar = lookup, imq = im_quadrants(im, from, to), K = K, camp = camp, long = long, units = units, date_fixes = date_fixes,
               country = ct, periods = pt, messages = make_messages(K, ct, pt), decisions = make_decisions(ct, K), segments = segment_table(ct), lqas_t = lt, zoom = zoom, lqas_unmatched = NULL)
-  res$geo <- geo
+  res$geo <- geo; res$pending <- pend
   msg(sprintf("%d campaign rounds (%d evaluable, %d N/E, %d too small) in %d countries", K$n_campaigns, K$n_eval, K$n_ne, K$n_small, K$n_countries))
 
   span <- sprintf("%s to %s", format(from, "%b %Y"), format(to, "%b %Y"))
