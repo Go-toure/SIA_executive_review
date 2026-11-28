@@ -52,6 +52,7 @@ CFG <- list(
   out_dir        = "C:/Users/TOURE/Documents/SIA_feedbacks",
   dashboard_dir  = "C:/Users/TOURE/Documents/AFRO-SIA_Dashboard",
   extra_dirs     = "C:/Users/TOURE/Documents/Gith_repositories/AFRO-Dash/input",   # other folders searched for the input files (newest file wins)
+  nid_min_share  = 1,   # a campaign is a NID when at least this share of the country's provinces took part (1 = all provinces), otherwise an sNID
   admin_file     = NULL,            # NULL = look in <dashboard_dir>/input
   lqas_file      = NULL,
   im_file        = NULL,            # independent-monitoring file of the dashboard (AFRO_IM_data.rds)
@@ -750,15 +751,53 @@ ch_heat_rounds <- function(ct, long, countries = NULL) {
 
 # The same picture as a table for Excel: same rows in the same order, one coloured cell per standard (green = met, red = missed), the children vaccinated with a bar
 # ---- Summary of the SIAs in the region: one row per country, Round 1-5 side by side (same rounds as Chart_by_round): target population, children vaccinated, IM districts at 95% or more, LQAS accepted
-siatype <- function(resp) ifelse(grepl("(^|[-_ ])S-?NID", resp, ignore.case = TRUE), "sNID", ifelse(grepl("NID", resp, ignore.case = TRUE), "NID", ""))
-summary_by_country_sheet <- function(wb, name, ct, long, camp) {
+# ---- NID or sNID from the geography, not from the campaign code: a campaign is nation-wide (NID) when every province of the country (provinces shapefile) took part,
+# sub-national (sNID) when only some did. A province took part when its name appears in the campaign's admin records, or when one of the campaign's districts lies in it
+# (admin Province is not always a province: sometimes a health region or a district, so the districts shapefile is used as well).
+geo_norm <- function(x) {
+  x <- iconv(as.character(x), to = "ASCII//TRANSLIT"); x[is.na(x)] <- ""; x <- toupper(x)
+  x <- str_replace_all(x, "\\b(DISTRICT|DS|HEALTH|ZONE|COMMUNE|COUNCIL|CITY|TOWN|MUNICIPALITY|MUNICIPAL|PROVINCE|REGION|COUNTY)\\b", "")
+  str_replace_all(x, "[^A-Z0-9]", "")
+}
+geo_country <- function(x) { x <- canon_country(x); x <- iconv(x, to = "ASCII//TRANSLIT"); x[is.na(x)] <- ""; str_replace_all(toupper(x), "[^A-Z]", "") }
+geo_read <- function(path) {
+  if (is.na(path) || !file.exists(path)) return(NULL)
+  x <- readRDS(path); col <- attr(x, "sf_column") %||% "geometry"
+  as.data.frame(unclass(x)[setdiff(names(x), col)], stringsAsFactors = FALSE)
+}
+campaign_geography <- function(units, prov_path, dist_path, min_share = 1) {
+  P <- geo_read(prov_path); if (is.null(P)) stop("provinces shapefile not found (africa_provinces_simplified.rds)")
+  D <- geo_read(dist_path)
+  P <- P %>% transmute(cc = geo_country(ADM0_NAME), prov = as.character(ADM1_NAME), p = geo_norm(ADM1_NAME)) %>% distinct()
+  if (!is.null(D)) D <- D %>% transmute(cc = geo_country(ADM0_NAME), p = geo_norm(ADM1_NAME), d = geo_norm(ADM2_NAME)) %>% distinct()
+  u <- units %>% transmute(key, Country, cc = geo_country(Country), p = geo_norm(Province), d = geo_norm(District))
+  rows <- lapply(split(u, u$key), function(x) {
+    cc <- x$cc[1]; Pc <- P %>% filter(cc == !!cc)
+    out <- tibble(key = x$key[1], provinces_total = nrow(Pc), provinces_took_part = NA_integer_, share = NA_real_, districts_in_data = n_distinct(x$d), districts_matched = NA_integer_, provinces_not_covered = "", geo_type = "")
+    if (!nrow(Pc)) return(out)
+    byP <- intersect(unique(x$p[nzchar(x$p)]), Pc$p)
+    dm <- character(0); byD <- character(0)
+    if (!is.null(D)) { Dc <- D %>% filter(cc == !!cc); dm <- intersect(unique(x$d[nzchar(x$d)]), Dc$d); byD <- intersect(unique(Dc$p[Dc$d %in% dm]), Pc$p) }
+    part <- union(byP, byD)
+    verified <- (length(byP) / max(1, n_distinct(x$p[nzchar(x$p)])) >= 0.5) || (length(dm) / max(1, n_distinct(x$d[nzchar(x$d)])) >= 0.5)
+    out$provinces_took_part <- length(part); out$share <- length(part) / nrow(Pc); out$districts_matched <- length(dm)
+    out$provinces_not_covered <- paste(sort(Pc$prov[!Pc$p %in% part]), collapse = "; ")
+    out$geo_type <- if (!verified) "" else if (out$share >= min_share) "NID" else "sNID"
+    out
+  })
+  bind_rows(rows)
+}
+siatype <- function(resp) ifelse(grepl("(^|[-_ ])S-?NID", resp, ignore.case = TRUE), "sNID", ifelse(grepl("NID", resp, ignore.case = TRUE), "NID", ""))   # what the campaign code says: shown for comparison only
+summary_by_country_sheet <- function(wb, name, ct, long, camp, geo = NULL) {
   library(openxlsx)
   d <- heat_rounds_data(ct, long)
   if (!nrow(d)) return(invisible(FALSE))
   rn <- suppressWarnings(as.integer(gsub("[^0-9]", "", as.character(d$Round_Add))))
   d$rnd <- rn
   base <- d %>% mutate(rnd = rn) %>% distinct(key, country, Response, rnd, vac_all) %>% filter(!is.na(rnd), rnd >= 1, rnd <= 5) %>%
-    left_join(camp %>% select(key, pop_total), by = "key") %>% mutate(type = siatype(Response))
+    left_join(camp %>% select(key, pop_total), by = "key") %>%
+    left_join(if (is.null(geo)) tibble(key = character(), geo_type = character(), provinces_took_part = integer(), provinces_total = integer()) else geo %>% select(key, geo_type, provinces_took_part, provinces_total), by = "key") %>%
+    mutate(type = ifelse(is.na(geo_type), "", geo_type))
   if (!nrow(base)) return(invisible(FALSE))
   val <- function(id) d %>% filter(.data$id == !!id) %>% select(key, value, result)
   lq <- val("LQ2"); im <- val("COV1")
@@ -790,6 +829,7 @@ summary_by_country_sheet <- function(wb, name, ct, long, camp) {
       if (!is.na(b$pop_total) && b$pop_total > 0) {
         writeData(wb, name, round(b$pop_total), startRow = r, startCol = 1 + k)
         addStyle(wb, name, createStyle(numFmt = "#,##0", fgFill = if (b$type == "sNID") col_snid else if (b$type == "NID") col_nid else NULL), rows = r, cols = 1 + k)
+        if (!is.na(b$provinces_total) && b$provinces_total > 0) tryCatch(writeComment(wb, name, col = 1 + k, row = r, comment = createComment(sprintf("%s: %d of %d provinces took part", if (nzchar(b$type)) b$type else "NID/sNID not verified", b$provinces_took_part, b$provinces_total), author = "SIA review", visible = FALSE)), error = function(e) NULL)
       }
       if (!is.na(b$vac_all)) { writeData(wb, name, round(b$vac_all), startRow = r, startCol = 6 + k); addStyle(wb, name, createStyle(numFmt = "#,##0"), rows = r, cols = 6 + k) }
       for (g in 3:4) {
@@ -800,7 +840,7 @@ summary_by_country_sheet <- function(wb, name, ct, long, camp) {
     }
   }
   nr <- 4 + length(countries)
-  writeData(wb, name, "Rounds of each country's latest assessable campaign (as in Chart_by_round). Target population = districts with target and vaccinated figures. Green = standard met, red = missed, grey = no data or not evaluable.", startRow = nr + 2, startCol = 1)
+  writeData(wb, name, "Rounds of each country's latest assessable campaign (as in Chart_by_round). Target population = districts with target and vaccinated figures. Green = standard met, red = missed, grey = no data or not evaluable. Target population cell colour: NID = every province of the country took part, sNID = only some provinces (provinces in the admin data compared with the provinces shapefile; hover a cell for the count; no colour = could not be verified, see sheet Campaign_geography).", startRow = nr + 2, startCol = 1)
   addStyle(wb, name, createStyle(fontColour = "#5A6B68", textDecoration = "italic"), rows = nr + 2, cols = 1)
   setColWidths(wb, name, cols = 1:21, widths = c(20, rep(14, 20)))
   freezePane(wb, name, firstActiveRow = 5, firstActiveCol = 2); showGridLines(wb, name, FALSE)
@@ -1108,7 +1148,10 @@ write_workbook <- function(res, file) {
         `Latest campaign` = latest_response, Round = latest_round, `Latest date` = latest_date, `Evaluable campaigns` = n_eval, `Campaigns in period` = n_campaigns,
         Evidence = latest_evidence, Segment = segment, `Needs validation` = ifelse(needs_validation, "Yes", ""), `Indicators not met (latest)` = failed), c(22, 10, 14, 11, 24, 10, 9, 36, 8, 12, 11, 11, 10, 20, 11, 70))
   tryCatch(heat_rounds_sheet(wb, "Chart_by_round", res$country, res$long), error = function(e) msg("Sheet Chart_by_round not written:", conditionMessage(e)))
-  tryCatch(summary_by_country_sheet(wb, "Summary_by_country", res$country, res$long, res$camp), error = function(e) msg("Sheet Summary_by_country not written:", conditionMessage(e)))
+  tryCatch(summary_by_country_sheet(wb, "Summary_by_country", res$country, res$long, res$camp, res$geo), error = function(e) msg("Sheet Summary_by_country not written:", conditionMessage(e)))
+  if (!is.null(res$geo) && nrow(res$geo)) tryCatch(add("Campaign_geography", res$camp %>% select(key, Country = country, Campaign = Response, Round = Round_Add) %>% inner_join(res$geo, by = "key") %>% arrange(Country, Campaign, Round) %>%
+        transmute(Country, Campaign, Round, `Type (geography)` = ifelse(geo_type == "", "not verified", geo_type), `Provinces in the country` = provinces_total, `Provinces that took part` = provinces_took_part, `Share %` = round(100 * share), `Districts in the data` = districts_in_data, `Districts found on the map` = districts_matched, `Type named in the campaign code` = siatype(Campaign), `Provinces not covered` = provinces_not_covered), c(18, 34, 9, 14, 12, 12, 9, 12, 12, 16, 70)),
+      error = function(e) msg("Sheet Campaign_geography not written:", conditionMessage(e)))
   add("Campaign_scores", res$camp %>% transmute(Country = country, Response, Round = Round_Add, Date = date, Period = period, Vaccine = vaccine, Districts = n_districts, Status = status, Score = score,
         `Indicators met` = n_yes, `Not met` = n_no, `N/E` = n_ne, Evidence = evidence, `Coverage %` = round(cov_total, 1), `Districts >= std % (admin, reference)` = round(share_ge95, 1), `IM districts` = im_n, `IM districts >= std` = im_n95, `IM districts >= std %` = round(im_share95, 1), `IM link` = im_src,
         `Districts < low %` = round(share_low, 1), `Complete %` = round(complete, 1), `Implausible %` = round(implaus, 1), `Median report delay (d)` = med_delay,
@@ -1578,6 +1621,9 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   units <- build_units(adm, from, to)
   if (!nrow(units)) stop("No campaign with a date between ", from, " and ", to, " in the admin file.")
   sc <- score_campaigns(units, lqas, prefixes, lqas_max, scope, im)
+  geo <- tryCatch(campaign_geography(units, find_input(NULL, "africa_provinces_simplified.rds", dirs), find_input(NULL, "africa_districts_simplified.rds", dirs), CFG$nid_min_share),
+                  error = function(e) { msg("NID / sNID could not be determined from the geography:", conditionMessage(e)); NULL })
+  if (!is.null(geo)) msg(sprintf("Campaign geography: %d rounds, %d NID (all provinces), %d sNID (some provinces), %d not verified", nrow(geo), sum(geo$geo_type == "NID"), sum(geo$geo_type == "sNID"), sum(geo$geo_type == "")))
   camp <- sc$camp; long <- sc$long
   ct <- country_table(camp, long); pt <- period_tables(camp, long)
   K <- make_key_numbers(camp, units, ct, pt, from, to, lqas_max, long)
@@ -1587,6 +1633,7 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   lt <- lqas_tables(lqas, camp, zoom, from, to, lookup)
   res <- list(title = CFG$title, admin_file = admin_path, lqas_file = if (is.na(lqas_path)) NULL else lqas_path, scope_file = if (is.na(scope_path) || is.null(scope)) NULL else scope_path, im_file = if (is.na(im_path) || is.null(im)) NULL else im_path, lookup_file = if (is.na(lk_path) || is.null(lookup)) NULL else lk_path, calendar = lookup, imq = im_quadrants(im, from, to), K = K, camp = camp, long = long, units = units, date_fixes = date_fixes,
               country = ct, periods = pt, messages = make_messages(K, ct, pt), decisions = make_decisions(ct, K), segments = segment_table(ct), lqas_t = lt, zoom = zoom, lqas_unmatched = NULL)
+  res$geo <- geo
   msg(sprintf("%d campaign rounds (%d evaluable, %d N/E, %d too small) in %d countries", K$n_campaigns, K$n_eval, K$n_ne, K$n_small, K$n_countries))
 
   span <- sprintf("%s to %s", format(from, "%b %Y"), format(to, "%b %Y"))

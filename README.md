@@ -5,7 +5,8 @@ Standalone R script that produces the regional SIA performance review of WHO AFR
 
 - a score for every campaign round and the latest score of each country, its trend and its support group;
 - the **Chart_by_round** view: one row per country and round (latest assessable campaign), the four standards (districts that conducted LQAS against the scope, IM districts at 95% or more, LQAS accepted, timely reporting) and the children vaccinated from the admin data;
-- the **Summary_by_country** sheet (the "Summary of SIAs in AFRO Region" layout): one row per country, Round 1 to 5 side by side for target population (coloured by sNID / NID), children vaccinated, IM districts at 95% or more and LQAS accepted;
+- the **Summary_by_country** sheet (the "Summary of SIAs in AFRO Region" layout): one row per country, Round 1 to 5 side by side for target population (coloured NID / sNID, hover a cell for "x of y provinces"), children vaccinated, IM districts at 95% or more and LQAS accepted;
+- the **Campaign_geography** sheet: how NID / sNID is decided, per campaign round. A round is a **NID** (nation-wide) when every province of the country took part and an **sNID** (sub-national) when only some did. The provinces in the admin data are compared with the provinces shapefile (`africa_provinces_simplified.rds`); because the admin `Province` column is sometimes a health region or a district, the campaign's districts are also looked up in `africa_districts_simplified.rds`. The sheet lists provinces in the country, provinces that took part, the ones not covered, the share of districts found on the map, and the type named in the campaign code for comparison only. "not verified" = names could not be matched well enough to decide. The threshold is `CFG$nid_min_share` (1 = all provinces).
 - what drives the score, data quality as an operational risk, and a decision table;
 - outputs: an Excel workbook, the charts (PNG), a PowerPoint deck and an HTML / Markdown narrative.
 
