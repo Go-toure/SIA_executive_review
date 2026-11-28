@@ -861,12 +861,15 @@ summary_by_country_sheet <- function(wb, name, ct, long, camp, geo = NULL) {
   sty <- list(Yes = createStyle(fgFill = "#CFE6DB", fontColour = "#1E5C45", textDecoration = "bold", halign = "center", numFmt = '0"%"'),
               No = createStyle(fgFill = "#F3CBD5", fontColour = "#8E1F3F", textDecoration = "bold", halign = "center", numFmt = '0"%"'),
               na = createStyle(fgFill = "#F2F4F1", fontColour = "#8A9693", textDecoration = "italic", halign = "center"))
+  mstyle <- createStyle(fontColour = "#5A6B68", textDecoration = "italic", halign = "center", fontSize = 9)
   for (i in seq_along(countries)) {
-    r <- 4 + i; cn <- countries[i]
-    writeData(wb, name, cn, startRow = r, startCol = 1)
+    r <- 4 + 2 * i; cn <- countries[i]      # two rows per country: the month of each round (r - 1), then the figures (r)
+    writeData(wb, name, cn, startRow = r - 1, startCol = 1); mergeCells(wb, name, cols = 1, rows = (r - 1):r)
+    addStyle(wb, name, createStyle(valign = "center", textDecoration = "bold"), rows = r - 1, cols = 1)
     for (k in R) {
       b <- base %>% filter(country == cn, rnd == k) %>% slice(1)
       if (!nrow(b)) next
+      if (!is.na(b$date)) for (cl in c(1 + k, 6 + k, 11 + k, 16 + k)) { writeData(wb, name, format(b$date, "%b %Y"), startRow = r - 1, startCol = cl); addStyle(wb, name, mstyle, rows = r - 1, cols = cl) }
       if (!is.na(b$pop_total) && b$pop_total > 0) {
         writeData(wb, name, round(b$pop_total), startRow = r, startCol = 1 + k)
         addStyle(wb, name, createStyle(numFmt = "#,##0", fgFill = if (b$type == "sNID") col_snid else if (b$type == "NID") col_nid else NULL), rows = r, cols = 1 + k)
@@ -880,7 +883,7 @@ summary_by_country_sheet <- function(wb, name, ct, long, camp, geo = NULL) {
       }
     }
   }
-  nr <- 4 + length(countries)
+  nr <- 4 + 2 * length(countries)
   writeData(wb, name, "All campaign rounds of the period, in date order (Round 1 = earliest; at most the 5 most recent per country; hover a Target Population cell for the campaign code and date). Target population = districts with target and vaccinated figures. Green = standard met, red = missed, grey = no data or not evaluable. Target population cell colour: NID = every province of the country took part, sNID = only some provinces (provinces in the admin data compared with the provinces shapefile; hover a cell for the count; no colour = could not be verified, see sheet Campaign_geography).", startRow = nr + 2, startCol = 1)
   addStyle(wb, name, createStyle(fontColour = "#5A6B68", textDecoration = "italic"), rows = nr + 2, cols = 1)
   setColWidths(wb, name, cols = 1:21, widths = c(20, rep(14, 20)))
