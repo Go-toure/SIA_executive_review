@@ -192,6 +192,18 @@ load_admin <- function(path) {
   miss <- setdiff(need, names(a))
   if (length(miss)) stop("The admin file lacks the column(s): ", paste(miss, collapse = ", "))
   for (c in c("Admin_3", "Vaccine_type", "Date_Report", "AFRO_block")) if (!c %in% names(a)) a[[c]] <- NA
+  # when a country reported the vaccinated children by age group but left the total (TotalNbrVaccPolio) empty, the total is rebuilt from the age groups
+  # (0 doses + 1 or more doses, 0-59 months): the same rule the reported totals follow in 86% of the records that have both
+  ag0 <- if ("Total_Nbr_0doseVaccPolio_0_59M" %in% names(a)) suppressWarnings(as.numeric(a[["Total_Nbr_0doseVaccPolio_0_59M"]])) else rep(NA_real_, nrow(a))
+  ag1 <- if ("Total_Nbr_1dose_Plus_vaccPolio_0_59M" %in% names(a)) suppressWarnings(as.numeric(a[["Total_Nbr_1dose_Plus_vaccPolio_0_59M"]])) else rep(NA_real_, nrow(a))
+  agt <- ifelse(is.na(ag0) & is.na(ag1), NA_real_, ifelse(is.na(ag0), 0, ag0) + ifelse(is.na(ag1), 0, ag1))
+  tv <- suppressWarnings(as.numeric(a[["TotalNbrVaccPolio"]]))
+  fill <- is.na(tv) & !is.na(agt)
+  if (any(fill)) {
+    msg(sprintf("Total vaccinated (TotalNbrVaccPolio) empty but age-group counts present: %d records, total rebuilt from the age groups (%s)", sum(fill),
+                paste(names(sort(table(canon_country(a$Country[fill])), decreasing = TRUE)), collapse = ", ")))
+    tv[fill] <- agt[fill]; a[["TotalNbrVaccPolio"]] <- tv
+  }
   a %>% transmute(
     Country = canon_country(Country), Province = as.character(Province), District = as.character(District),
     Admin_3 = as.character(Admin_3), Response = str_squish(as.character(Response)),
