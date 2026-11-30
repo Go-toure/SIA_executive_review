@@ -422,6 +422,27 @@ score_campaigns <- function(units, lqas, prefixes, lqas_max, scope = NULL, im = 
       gq <- gq %>% filter(key != cc$key[1])
     }
   }
+  # 4th pass (campaigns still without LQAS): an LQAS group whose campaign code is not a campaign of the country in this review (a code the calendar
+  # does not know, e.g. DRC-2026-sNIDs-04-nOPV written for DRC-2026-09-sNID_nOPV_bOPV) goes to the country's most recent campaign that had started when
+  # its LQAS began (within 90 days), only when that campaign has no LQAS yet. A group already linked to a campaign is never taken.
+  if (!is.null(lqas) && nrow(lqas)) {
+    claimed <- unique(na.omit(camp$lkey[!is.na(camp$lq_lots)]))
+    gq4 <- lqas %>% filter(!is.na(lqas_date)) %>% mutate(ctry = toupper(str_squish(lq_country)), rs = norm_resp(Response)) %>%
+      group_by(ctry, key, rs) %>% summarise(n = n(), first = min(lqas_date), last = max(lqas_date), .groups = "drop") %>% filter(!key %in% claimed)
+    camp_ctry <- toupper(str_squish(camp$Country)); camp_rs <- norm_resp(camp$Response)
+    for (g in seq_len(nrow(gq4))) {
+      cm <- which(camp_ctry == gq4$ctry[g])
+      if (!length(cm) || gq4$rs[g] %in% camp_rs[cm]) next          # the code is a campaign of the country: the passes above decide
+      st <- cm[which(camp$date[cm] <= gq4$first[g] + 3 & gq4$first[g] <= camp$date[cm] + 90)]
+      if (!length(st)) next
+      i <- st[which.max(camp$date[st])]
+      if (!is.na(camp$lq_lots[i])) next
+      m <- sumlq(lqas %>% filter(key == gq4$key[g], !is.na(lqas_date), lqas_date >= camp$date[i] - 14), "key")
+      if (!nrow(m)) next
+      for (cn in lq_cols) camp[[cn]][i] <- m[[cn]][1]
+      camp$lkey[i] <- gq4$key[g]
+    }
+  }
   # LQ1 : districts in scope compared with districts in LQAS
   rn_ <- round_num(camp$Round_Add); ym_ <- resp_ym(camp$Response)
   ld <- NULL
