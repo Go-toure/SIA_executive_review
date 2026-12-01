@@ -1412,6 +1412,39 @@ save_png <- function(p, file, w = 9, h = 6.2) {
   print(p); dev.off(); invisible(file)
 }
 
+# Admin data pending: a clean table image (one row per round) to paste into a slide. Status: Due = the round started more than CFG$delay_max_days ago.
+ch_pending_table <- function(rounds, asof = Sys.Date(), delay = CFG$delay_max_days) {
+  if (is.null(rounds) || !nrow(rounds)) return(NULL)
+  d <- rounds %>% arrange(desc(`Days since start`)) %>%
+    transmute(Country, Campaign, Round = sub("^[A-Za-z]*", "Round ", Round), Start = format(as.Date(`Round start`), "%d %b %Y"), Days = as.integer(`Days since start`),
+              Due = as.integer(`Days since start`) > delay, Pend = `Pending districts`, Scope = `Districts in scope`)
+  n <- nrow(d); d$y <- -seq_len(n); d$share <- ifelse(d$Scope > 0, d$Pend / d$Scope, 0)
+  red <- "#A4261B"; redbg <- "#FDE8E6"; slate <- "#40566D"; slatebg <- "#E8EEF5"
+  pill <- function(dd, lab, fg, bg) geom_label(data = dd, aes(x = 77, y = y, label = lab), colour = fg, fill = bg, fontface = "bold", size = 4.1, label.r = unit(0.9, "lines"),
+                                                label.size = 0, label.padding = unit(0.55, "lines"))
+  ggplot() +
+    annotate("rect", xmin = 0, xmax = 100, ymin = -n - 1.5, ymax = 3.9, fill = "white") +
+    annotate("rect", xmin = 0, xmax = 100, ymin = -0.55, ymax = 0.55, fill = COL$navy) +
+    geom_rect(data = d[d$y %% 2 == 0, ], aes(xmin = 0, xmax = 100, ymin = y - 0.5, ymax = y + 0.5), fill = "#F6F8F9") +
+    annotate("text", x = 2, y = 3.0, label = "Admin data pending", hjust = 0, fontface = "bold", size = 8.2, colour = COL$navy) +
+    annotate("text", x = 2, y = 1.95, label = sprintf("Rounds started with administrative data still to be received  ·  as of %s", format(asof, "%d %b %Y")), hjust = 0, size = 4.3, colour = COL$muted) +
+    annotate("point", x = 59.2, y = 3.05, size = 3, colour = "#D9382A") + annotate("text", x = 60.2, y = 3.05, label = sprintf("Due: round started more than %g days ago", delay), hjust = 0, size = 3.9, colour = "#51606F") +
+    annotate("point", x = 59.2, y = 2.2, size = 3, colour = "#8AA0B6") + annotate("text", x = 60.2, y = 2.2, label = sprintf("Not due: within the %g-day reporting period", delay), hjust = 0, size = 3.9, colour = "#51606F") +
+    annotate("text", x = c(2, 16, 42.5, 49.5, 69.5), y = 0, label = c("COUNTRY", "CAMPAIGN", "ROUND", "START DATE", "DAYS SINCE\nSTART"), hjust = c(0, 0, 0.5, 0, 1), fontface = "bold", size = 3.5, colour = "white") +
+    annotate("text", x = c(77, 99.5), y = 0, label = c("STATUS", "DISTRICTS PENDING"), hjust = c(0.5, 1), fontface = "bold", size = 3.5, colour = "white") +
+    geom_text(data = d, aes(x = 2, y = y, label = Country), hjust = 0, fontface = "bold", size = 5, colour = COL$navy) +
+    geom_text(data = d, aes(x = 16, y = y, label = Campaign), hjust = 0, size = 4.2, colour = "#51606F") +
+    geom_label(data = d, aes(x = 42.5, y = y, label = Round), fontface = "bold", size = 4.1, colour = COL$navy, fill = "#EAF1F8", label.r = unit(0.45, "lines"), label.size = 0, label.padding = unit(0.4, "lines")) +
+    geom_text(data = d, aes(x = 49.5, y = y, label = Start), hjust = 0, size = 4.8, colour = COL$text) +
+    geom_text(data = d, aes(x = 69.5, y = y, label = Days), hjust = 1, size = 4.8, colour = COL$text) +
+    pill(d[d$Due, ], "●  Due", red, redbg) + pill(d[!d$Due, ], "●  Not due", slate, slatebg) +
+    geom_rect(data = d, aes(xmin = 83, xmax = 89, ymin = y - 0.09, ymax = y + 0.09), fill = "#EDF1F5") +
+    geom_rect(data = d, aes(xmin = 83, xmax = 83 + 6 * share, ymin = y - 0.09, ymax = y + 0.09), fill = COL$orange) +
+    geom_text(data = d, aes(x = 99.5, y = y, label = sprintf("%d of %d", Pend, Scope)), hjust = 1, size = 4.8, colour = COL$text) +
+    annotate("text", x = 2, y = -n - 1.0, label = "Source: administrative data against the campaign scope  ·  rounds on hold are left out", hjust = 0, size = 3.5, colour = "#8493A2") +
+    coord_cartesian(xlim = c(0, 100), ylim = c(-n - 1.5, 3.9), expand = FALSE) + theme_void() + theme(plot.margin = margin(0, 0, 0, 0))
+}
+
 # ----------------------------------------------------------------------------- 7. KEY NUMBERS, MESSAGES, DECISIONS
 ACTION_BY_PILLAR <- c(Coverage = "revisit under-vaccinated districts, strengthen supervision and step up community mobilisation",
                       `Data quality` = "report on time and keep the campaign code consistent with the country",
@@ -2073,6 +2106,8 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   save_png(ch_dq(camp, long), file.path(chdir, "05_data_quality.png"), 6.7, 4.7)
   save_png(ch_refusal(camp), file.path(chdir, "08_refusals_lq4.png"), 8.6, max(4.2, 0.26 * nrow(latest_lqas_campaign(camp)) + 1.4))
   save_png(ch_im(res$imq), file.path(chdir, "09_im_social_mobilisation_vs_coverage.png"), 9.2, 5.6)
+  if (!is.null(res$pending$rounds) && nrow(res$pending$rounds)) tryCatch(save_png(ch_pending_table(res$pending$rounds, res$pending$asof), file.path(chdir, "11_pending_admin_table.png"), 13, 0.5 * (nrow(res$pending$rounds) + 5.4)),
+                                                                         error = function(e) msg("Pending admin table image failed:", conditionMessage(e)))
   save_png(ch_lqas_all(lt), file.path(chdir, "06_lqas_passed_all.png"), 8.6, 5)
   save_png(ch_lqas_zoom(lt, zoom), file.path(chdir, "07_lqas_passed_zoom.png"), 8.6, 5)
   msg("Charts written to", chdir)
