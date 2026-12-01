@@ -52,7 +52,7 @@ CFG <- list(
   out_dir        = "C:/Users/TOURE/Documents/SIA_feedbacks",
   dashboard_dir  = "C:/Users/TOURE/Documents/AFRO-SIA_Dashboard",
   extra_dirs     = "C:/Users/TOURE/Documents/Gith_repositories/AFRO-Dash/input",   # other folders searched for the input files (newest file wins)
-  scope_status_dirs = "C:/Users/TOURE/Documents/Gith_repositories/scope/data",   # scope_.csv (rounds on hold) is searched here
+  scope_status_dirs = "C:/Users/TOURE/Documents/Gith_repositories/refresh_dash_inputs/data",   # scope_.csv (rounds on hold) is searched here
   pending_days   = 60,  # pending admin data: rounds that started within this many days (an older round is listed only when nothing at all was received although an LQAS or IM exists)
   nid_min_share  = 1,   # a campaign is a NID when at least this share of the country's provinces took part (1 = all provinces), otherwise an sNID
   admin_file     = NULL,            # NULL = look in <dashboard_dir>/input
