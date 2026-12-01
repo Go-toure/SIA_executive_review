@@ -1990,6 +1990,9 @@ build_pptx <- function(res, file, chdir) {
 run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to = NULL, out_dir = NULL, title = NULL, zoom = NULL,
                            make_pptx = TRUE, make_excel = TRUE, scope_file = NULL, im_file = NULL, lookup_file = NULL) {
   t0 <- Sys.time()
+  # month names in English whatever the language of the computer (a French Windows printed "févr. 2026" and "23 oct. 2026"); restored when the run ends
+  old_time <- Sys.getlocale("LC_TIME"); on.exit(try(Sys.setlocale("LC_TIME", old_time), silent = TRUE), add = TRUE)
+  invisible(try(Sys.setlocale("LC_TIME", "C"), silent = TRUE))
   if (!is.null(title)) CFG$title <<- title
   out_dir <- out_dir %||% CFG$out_dir
   if (!dir.exists(out_dir)) {
