@@ -212,7 +212,8 @@ load_admin <- function(path) {
     Round_Add = str_squish(as.character(Round_Add)), Vaccine_type = as.character(Vaccine_type),
     SIA_date = as_date_safe(SIA_date), Date_Report = as_date_safe(Date_Report),
     PopPolio = suppressWarnings(as.numeric(PopPolio)), Vacc = suppressWarnings(as.numeric(TotalNbrVaccPolio)),
-    AFRO_block = as.character(AFRO_block))
+    AFRO_block = as.character(AFRO_block),
+    geo = { g <- names(a)[match("geo_code", tolower(names(a)))]; if (is.na(g)) rep(NA_character_, nrow(a)) else as.character(a[[g]]) })
 }
 
 load_lqas <- function(path) {
@@ -245,7 +246,7 @@ load_scope <- function(path) {
   if (length(setdiff(need, names(x)))) { msg("Scope file lacks column(s):", paste(setdiff(need, names(x)), collapse = ", ")); return(NULL) }
   rn <- if ("roundNumber" %in% names(x)) x$roundNumber else NA
   tibble(sc_country = canon_country(x$country), sc_resp = norm_resp(x$response), sc_round = round_num(rn),
-         sc_ym = resp_ym(x$response), dn = normd(x$district),
+         sc_ym = resp_ym(x$response), dn = normd(x$district), sc_geo = { g <- names(x)[match("geo_code", tolower(names(x)))]; if (is.na(g)) rep(NA_character_, nrow(x)) else as.character(x[[g]]) },
          sc_campaign = as.character(x$response), sc_roundlab = as.character(rn), sc_province = as.character(if ("province" %in% names(x)) x$province else NA), sc_district = as.character(x$district),
          sc_start = if ("round_start_date" %in% names(x)) as_date_safe(x$round_start_date) else as.Date(NA)) %>% filter(!is.na(dn), dn != "") %>% distinct()
 }
@@ -875,8 +876,11 @@ data_completeness <- function(camp, lqas, im) {
 # same first word (BEFANDRIANA AVARATRA = BEFANDRIANA NORD). Only when the match is the single best one on both sides; anything doubtful stays pending.
 .dtok <- function(x) { x <- toupper(iconv(as.character(x), to = "ASCII//TRANSLIT")); x <- gsub("'", "", x); x <- str_replace_all(x, "[^A-Z0-9]+", " ")
   str_squish(str_replace_all(x, "\\b(DISTRICT|DS|HEALTH|ZONE|COMMUNE|COUNCIL|CITY|TOWN|MUNICIPALITY|MUNICIPAL|EX)\\b", " ")) }
-.dvar <- function(x) { x <- as.character(x); br <- str_match(x, "\\(([^)]*)\\)")[, 2]
-  v <- c(.dtok(x), .dtok(str_replace(x, "\\([^)]*\\)", " ")), if (!is.na(br)) .dtok(br)); unique(v[nzchar(v)]) }
+.dvar_cache <- new.env(hash = TRUE)
+.dvar <- function(x) { x <- as.character(x)[1]; k <- paste0("k", x); v <- .dvar_cache[[k]]
+  if (is.null(v)) { br <- str_match(x, "\\(([^)]*)\\)")[, 2]
+    v <- unique(c(.dtok(x), .dtok(str_replace(x, "\\([^)]*\\)", " ")), if (!is.na(br)) .dtok(br))); v <- v[nzchar(v)]; if (is.null(v)) v <- character(0); assign(k, v, envir = .dvar_cache) }
+  v }
 .DIST_ALIAS <- list(c("FENOARIVOATSINANANA", "FENERIVEEST"), c("FENOARIVOAFOVOANY", "FENOARIVOBE"), c("QUISSAMA", "QUICAMA"), c("NAMIBE", "MOCAMEDES"),
                     c("TCHIKALATCHOLOHAN", "CHICALACHOLOANGA"), c("TCHIKALATCHOLOHANGA", "CHICALACHOLOANGA"))
 .dscore <- function(va, vb) {
@@ -895,27 +899,52 @@ data_completeness <- function(camp, lqas, im) {
   }
   list(score = best, how = how)
 }
-reconcile_district_names <- function(s, a, min_score = 0.82, margin = 0.04) {
+# Shapefile (africa_districts_simplified.rds): GEO_CODE, province and district of every polygon. Used to tell that two names are one place (same GEO_CODE) and that a scope row has no unit of its own.
+load_shape_geo <- function(path) {
+  if (is.na(path)) return(NULL)
+  x <- as.data.frame(readRDS(path)); x$geometry <- NULL
+  nm <- function(k) names(x)[match(tolower(k), tolower(names(x)))]
+  if (anyNA(nm(c("GEO_CODE", "ADM1_NAME", "ADM2_NAME")))) return(NULL)
+  tibble(geo = as.character(x[[nm("GEO_CODE")]]), adm1 = as.character(x[[nm("ADM1_NAME")]]), adm2 = as.character(x[[nm("ADM2_NAME")]])) %>% filter(!is.na(geo), nzchar(geo)) %>% distinct()
+}
+reconcile_district_names <- function(s, a, min_score = 0.82, margin = 0.04, shape = NULL) {
   none <- tibble(sc_country = character(), sc_resp = character(), sc_round = integer(), `Scope district` = character(), `Admin district` = character(), How = character(), Score = numeric())
-  keys <- s %>% distinct(sc_country, sc_resp, sc_round); rows <- list(); extra_rows <- list(); a$dn_new <- a$dn
+  keys <- s %>% distinct(sc_country, sc_resp, sc_round); rows <- list(); extra_rows <- list(); drops <- list(); agg_rows <- list(); del_rows <- integer(0); a$dn_new <- a$dn
+  if (!"geo" %in% names(a)) a$geo <- NA_character_
+  if (!"sc_geo" %in% names(s)) s$sc_geo <- NA_character_
+  mk <- function(k, sd, ad, how, sc) tibble(sc_country = keys$sc_country[k], sc_resp = keys$sc_resp[k], sc_round = keys$sc_round[k], `Scope district` = sd, `Admin district` = ad, How = how, Score = sc)
+  adm1_of <- function(g) if (is.null(shape)) rep(NA_character_, length(g)) else shape$adm1[match(g, shape$geo)]
   for (k in seq_len(nrow(keys))) {
     ia <- which(a$sc_country == keys$sc_country[k] & a$sc_resp == keys$sc_resp[k] & a$sc_round == keys$sc_round[k]); if (!length(ia)) next
-    ss <- s %>% filter(sc_country == keys$sc_country[k], sc_resp == keys$sc_resp[k], sc_round == keys$sc_round[k]) %>% distinct(dn, sc_district)
-    us <- ss[!ss$dn %in% a$dn[ia], , drop = FALSE]; ua <- ia[!a$dn[ia] %in% ss$dn]
-    if (!nrow(us)) next
-    vs <- lapply(us$sc_district, .dvar); va <- lapply(a$dlab[ua], .dvar)
-    sm <- matrix(0, nrow(us), length(ua)); hm <- matrix("", nrow(us), length(ua))
-    for (i in seq_len(nrow(us))) for (j in seq_along(ua)) { r <- .dscore(vs[[i]], va[[j]]); sm[i, j] <- r$score; hm[i, j] <- r$how }
-    repeat {
-      if (!any(sm >= min_score)) break
-      m <- which(sm == max(sm), arr.ind = TRUE)[1, ]; i <- m[1]; j <- m[2]; v <- sm[i, j]
-      si <- sort(sm[i, ], decreasing = TRUE)[2]; sj <- sort(sm[, j], decreasing = TRUE)[2]
-      if ((is.na(si) || v - si >= margin) && (is.na(sj) || v - sj >= margin)) {
-        a$dn_new[ua[j]] <- us$dn[i]
-        rows[[length(rows) + 1]] <- tibble(sc_country = keys$sc_country[k], sc_resp = keys$sc_resp[k], sc_round = keys$sc_round[k], `Scope district` = us$sc_district[i],
-                                           `Admin district` = as.character(a$dlab[ua[j]]), How = hm[i, j], Score = round(v, 2))
+    sfull <- s %>% filter(sc_country == keys$sc_country[k], sc_resp == keys$sc_resp[k], sc_round == keys$sc_round[k])
+    ss <- sfull %>% distinct(dn, sc_district); ss$sc_geo <- sfull$sc_geo[match(ss$dn, sfull$dn)]; ss$sc_province <- sfull$sc_province[match(ss$dn, sfull$dn)]
+    covered <- character(0)
+    # 0. the same GEO_CODE in the scope and in the admin data is the same place, whatever the spelling (the scope lists a place twice, a name changed...)
+    gs <- ss[!ss$dn %in% a$dn[ia] & !is.na(ss$sc_geo) & nzchar(ss$sc_geo), , drop = FALSE]
+    gs <- gs[!duplicated(gs$dn), , drop = FALSE]
+    for (i in seq_len(nrow(gs))) {
+      r <- ia[!is.na(a$geo[ia]) & a$geo[ia] == gs$sc_geo[i]]; if (!length(r)) next
+      r <- r[1]
+      if (!a$dn_new[r] %in% ss$dn) { a$dn_new[r] <- gs$dn[i]; a$dn[r] <- gs$dn[i] }
+      else extra_rows[[length(extra_rows) + 1]] <- a[r, , drop = FALSE] %>% mutate(dn = gs$dn[i], dn_new = gs$dn[i], dlab = as.character(dlab))
+      covered <- c(covered, gs$dn[i])
+      rows[[length(rows) + 1]] <- mk(k, gs$sc_district[i], as.character(a$dlab[r]), sprintf("same geographic code in the scope and in the admin data (%s)", gs$sc_geo[i]), 1)
+    }
+    us <- ss[!ss$dn %in% a$dn[ia] & !ss$dn %in% covered, , drop = FALSE]; ua <- ia[!a$dn[ia] %in% ss$dn]
+    if (nrow(us) && length(ua)) {
+      vs <- lapply(us$sc_district, .dvar); va <- lapply(a$dlab[ua], .dvar)
+      sm <- matrix(0, nrow(us), length(ua)); hm <- matrix("", nrow(us), length(ua))
+      for (i in seq_len(nrow(us))) for (j in seq_along(ua)) { r <- .dscore(vs[[i]], va[[j]]); sm[i, j] <- r$score; hm[i, j] <- r$how }
+      repeat {
+        if (!any(sm >= min_score)) break
+        m <- which(sm == max(sm), arr.ind = TRUE)[1, ]; i <- m[1]; j <- m[2]; v <- sm[i, j]
+        si <- sort(sm[i, ], decreasing = TRUE)[2]; sj <- sort(sm[, j], decreasing = TRUE)[2]
+        if ((is.na(si) || v - si >= margin) && (is.na(sj) || v - sj >= margin)) {
+          a$dn_new[ua[j]] <- us$dn[i]
+          rows[[length(rows) + 1]] <- mk(k, us$sc_district[i], as.character(a$dlab[ua[j]]), hm[i, j], round(v, 2))
+        }
+        sm[i, ] <- 0; sm[, j] <- 0
       }
-      sm[i, ] <- 0; sm[, j] <- 0
     }
     # a scope district still without admin record that is the same place as ANOTHER district of the same scope (the scope lists it twice with two spellings, e.g. CATCHIUNGO and
     # CACHIUNGO): the country reported it once, under the spelling that has the record; it is not missing. Strict: only same name, known alternative name or a few letters apart.
@@ -926,13 +955,59 @@ reconcile_district_names <- function(s, a, min_score = 0.82, margin = 0.04) {
       sc[!ok] <- 0; o <- order(-sc); if (sc[o[1]] < 0.83 || (length(sc) > 1 && sc[o[1]] - sc[o[2]] < margin)) next
       src_row <- ia[which(a$dn_new[ia] == twin$dn[o[1]])[1]]
       extra_rows[[length(extra_rows) + 1]] <- a[src_row, , drop = FALSE] %>% mutate(dn = left$dn[i], dn_new = left$dn[i], dlab = as.character(dlab))
-      rows[[length(rows) + 1]] <- tibble(sc_country = keys$sc_country[k], sc_resp = keys$sc_resp[k], sc_round = keys$sc_round[k], `Scope district` = left$sc_district[i],
-                                         `Admin district` = as.character(a$dlab[src_row]), How = sprintf("the scope lists this district twice (%s); reported once", twin$sc_district[o[1]]), Score = round(sc[o[1]], 2))
+      covered <- c(covered, left$dn[i])
+      rows[[length(rows) + 1]] <- mk(k, left$sc_district[i], as.character(a$dlab[src_row]), sprintf("the scope lists this district twice (%s); reported once", twin$sc_district[o[1]]), round(sc[o[1]], 2))
+    }
+    # 3. shapefile: what is left in the scope is compared with the admin units nobody claimed and with the polygons of the province
+    if (!is.null(shape)) {
+      left2 <- ss[!ss$dn %in% a$dn_new[ia] & !ss$dn %in% covered, , drop = FALSE]
+      if (nrow(left2)) {
+        prov_adm1 <- function(p) { z <- adm1_of(ss$sc_geo[!is.na(ss$sc_province) & ss$sc_province == p & !is.na(ss$sc_geo) & nzchar(ss$sc_geo)]); z <- z[!is.na(z)]; if (length(z)) names(sort(table(z), decreasing = TRUE))[1] else NA_character_ }
+        un_adm <- function() ia[!a$dn_new[ia] %in% ss$dn & !ia %in% del_rows]
+        # a. the scope district is a whole province of the shapefile (ICOLO E BENGO) and the admin file reports the units of that province, which no scope district claims
+        for (i in seq_len(nrow(left2))) {
+          ua2 <- un_adm(); if (!length(ua2)) break
+          ch <- ua2[!is.na(adm1_of(a$geo[ua2])) & normd(adm1_of(a$geo[ua2])) == left2$dn[i]]; if (!length(ch)) next
+          ag <- a[ch[1], , drop = FALSE] %>% mutate(dn = left2$dn[i], dn_new = left2$dn[i], n_rec = sum(a$n_rec[ch]), got_vacc = all(a$got_vacc[ch]), dlab = sprintf("%d units of the province %s", length(ch), adm1_of(a$geo[ch[1]])), geo = NA_character_)
+          agg_rows[[length(agg_rows) + 1]] <- ag; del_rows <- c(del_rows, ch); covered <- c(covered, left2$dn[i])
+          rows[[length(rows) + 1]] <- mk(k, left2$sc_district[i], sprintf("%d units: %s", length(ch), paste(head(a$dlab[ch], 8), collapse = ", ")), "the scope district is a whole province of the shapefile; its units are reported (a missing figure in any unit counts as missing)", 1)
+        }
+        left2 <- left2[!left2$dn %in% covered, , drop = FALSE]
+        # b. a single scope district without code and a single admin unit nobody claims, in the same shapefile province: the same place
+        if (nrow(left2)) {
+          ua2 <- un_adm(); pa <- vapply(left2$sc_province, prov_adm1, character(1)); ub <- adm1_of(a$geo[ua2])
+          for (i in seq_len(nrow(left2))) {
+            if (is.na(pa[i]) || !(is.na(left2$sc_geo[i]) || !nzchar(left2$sc_geo[i]))) next
+            same_s <- which(pa == pa[i] & (is.na(left2$sc_geo) | !nzchar(left2$sc_geo))); same_a <- which(ub == pa[i])
+            if (length(same_s) == 1 && length(same_a) == 1) {
+              r <- ua2[same_a]; a$dn_new[r] <- left2$dn[i]; covered <- c(covered, left2$dn[i])
+              rows[[length(rows) + 1]] <- mk(k, left2$sc_district[i], as.character(a$dlab[r]), sprintf("the only district left on each side in the province %s of the shapefile", pa[i]), 0.9)
+              ua2 <- ua2[-same_a]; ub <- ub[-same_a]
+            }
+          }
+        }
+        # c. no code, no admin unit left, and every polygon of its province already belongs to another district of the scope: the shapefile has no unit for it (a renamed or new municipality
+        #    lying inside units that are reported); it cannot be reported separately, so it is not counted
+        left2 <- ss[!ss$dn %in% a$dn_new[ia] & !ss$dn %in% covered, , drop = FALSE]
+        if (nrow(left2)) {
+          ua2 <- un_adm(); ub <- adm1_of(a$geo[ua2])
+          for (i in seq_len(nrow(left2))) {
+            if (!(is.na(left2$sc_geo[i]) || !nzchar(left2$sc_geo[i]))) next
+            p <- prov_adm1(left2$sc_province[i]); if (is.na(p)) next
+            poly <- shape$geo[!is.na(shape$adm1) & shape$adm1 == p]
+            if (!length(poly) || any(!poly %in% ss$sc_geo) || any(!is.na(ub) & ub == p)) next
+            drops[[length(drops) + 1]] <- tibble(sc_country = keys$sc_country[k], sc_resp = keys$sc_resp[k], sc_round = keys$sc_round[k], dn = left2$dn[i])
+            rows[[length(rows) + 1]] <- mk(k, left2$sc_district[i], "(not counted)", sprintf("no unit of its own in the shapefile: the %d units of the province %s already belong to other districts of the scope (renamed or new municipality)", length(poly), p), NA_real_)
+          }
+        }
+      }
     }
   }
+  if (length(del_rows)) a <- a[-del_rows, , drop = FALSE]
+  if (length(agg_rows)) a <- bind_rows(a, bind_rows(agg_rows))
   if (length(extra_rows)) a <- bind_rows(a, bind_rows(extra_rows))
   a$dn <- a$dn_new; a$dn_new <- NULL
-  list(a = a, matches = if (length(rows)) bind_rows(rows) else none)
+  list(a = a, matches = if (length(rows)) bind_rows(rows) else none, drop = if (length(drops)) bind_rows(drops) else tibble(sc_country = character(), sc_resp = character(), sc_round = integer(), dn = character()))
 }
 
 # Districts of the scope that have an LQAS result under another spelling (same matching rules as for the admin data): number of scope districts to add to the exact matches.
@@ -963,13 +1038,13 @@ fuzzy_name_hits <- function(d, got, lab_d = NULL, lab_g = NULL, min_score = 0.82
 
 # ---- Pending admin data: districts in the scope of a campaign round that has already started (round start date inside the period) but has no admin record yet,
 # or a record without the vaccinated figure. Scope file (districts planned per round) compared with the admin file.
-pending_admin <- function(adm, scope, from, to, asof, lqas = NULL, im = NULL, recent_days = 90, status = NULL) {
+pending_admin <- function(adm, scope, from, to, asof, lqas = NULL, im = NULL, recent_days = 90, status = NULL, shape = NULL) {
   if (is.null(scope) || !"sc_start" %in% names(scope) || all(is.na(scope$sc_start))) stop("the scope file is missing or has no round start dates")
   s <- scope %>% filter(!is.na(sc_start), sc_start >= from, sc_start <= to, sc_start <= asof, !is.na(sc_round)) %>%
-    distinct(sc_country, sc_resp, sc_round, sc_campaign, sc_roundlab, sc_start, sc_province, sc_district, dn)
+    distinct(sc_country, sc_resp, sc_round, sc_campaign, sc_roundlab, sc_start, sc_province, sc_district, dn, sc_geo)
   a <- adm %>% filter(!is.na(Response), Response != "") %>%
-    transmute(sc_country = toupper(str_squish(Country)), sc_resp = norm_resp(Response), sc_resp_label = Response, sc_round = round_num(Round_Add), dn = normd(District), dlab = District, got_vacc = !is.na(Vacc), dt = SIA_date) %>%
-    group_by(sc_country, sc_resp, sc_round, dn) %>% summarise(n_rec = n(), got_vacc = any(got_vacc), sc_resp_label = first(sc_resp_label), dlab = first(dlab), dt = min(dt, na.rm = TRUE), .groups = "drop")
+    transmute(sc_country = toupper(str_squish(Country)), sc_resp = norm_resp(Response), sc_resp_label = Response, sc_round = round_num(Round_Add), dn = normd(District), dlab = District, geo = geo, got_vacc = !is.na(Vacc), dt = SIA_date) %>%
+    group_by(sc_country, sc_resp, sc_round, dn) %>% summarise(n_rec = n(), got_vacc = any(got_vacc), sc_resp_label = first(sc_resp_label), dlab = first(dlab), geo = first(geo), dt = min(dt, na.rm = TRUE), .groups = "drop")
   # rounds on hold (or test campaigns) that have no admin record at all were not implemented: they are not pending. A round on hold that does have admin data clearly took place and stays.
   held <- NULL
   if (!is.null(status)) {
@@ -994,9 +1069,10 @@ pending_admin <- function(adm, scope, from, to, asof, lqas = NULL, im = NULL, re
       mutate(sc_resp = need$sc_resp[i], sc_round = need$sc_round[i], via = sprintf("%s Rnd%s", cand$lab[1], cand$sc_round[1]))
   }
   if (length(alias)) a <- bind_rows(a, alias)
-  rec <- reconcile_district_names(s, a); a <- rec$a
+  rec <- reconcile_district_names(s, a, shape = shape); a <- rec$a
   name_matches <- rec$matches %>% left_join(s %>% distinct(sc_country, sc_resp, sc_round, sc_campaign, sc_roundlab), by = c("sc_country", "sc_resp", "sc_round")) %>%
     transmute(Country = nice_country(sc_country), Campaign = sc_campaign, Round = sc_roundlab, `Scope district`, `Admin district`, How, Score) %>% arrange(Country, Campaign, Round, `Scope district`)
+  if (nrow(rec$drop)) s <- s %>% anti_join(rec$drop, by = c("sc_country", "sc_resp", "sc_round", "dn"))     # scope rows with no unit of their own in the shapefile
   d <- s %>% left_join(a, by = c("sc_country", "sc_resp", "sc_round", "dn")) %>%
     mutate(status = case_when(is.na(n_rec) ~ "No admin record", !got_vacc ~ "Record without vaccinated figure", TRUE ~ "Reported"), days = as.numeric(asof - sc_start))
   rnd <- d %>% group_by(sc_country, sc_resp, sc_round) %>% summarise(
@@ -1916,7 +1992,8 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   st_path <- find_input(NULL, "scope_.csv", c(CFG$scope_status_dirs, dirs))
   scope_status <- tryCatch(load_scope_status(st_path), error = function(e) { msg("Scope status (rounds on hold) could not be read:", conditionMessage(e)); NULL })
   msg("Scope status (rounds on hold):", ifelse(is.na(st_path) || is.null(scope_status), "scope_.csv not found: rounds on hold cannot be left out", st_path))
-  pend <- tryCatch(pending_admin(adm, scope, from, to, min(to, Sys.Date()), lqas, im, CFG$pending_days, scope_status), error = function(e) { msg("Pending admin data could not be built:", conditionMessage(e)); NULL })
+  shape_geo <- tryCatch(load_shape_geo(find_input(NULL, "africa_districts_simplified.rds", dirs)), error = function(e) { msg("Shapefile could not be read for the district matching:", conditionMessage(e)); NULL })
+  pend <- tryCatch(pending_admin(adm, scope, from, to, min(to, Sys.Date()), lqas, im, CFG$pending_days, scope_status, shape_geo), error = function(e) { msg("Pending admin data could not be built:", conditionMessage(e)); NULL })
   if (!is.null(pend)) msg(sprintf("Pending admin data: %d districts listed (partly received rounds) in %d rounds pending (left out: %d rounds on hold / not implemented, %d older rounds with nothing received and no LQAS or IM, %d older rounds with a few districts missing)", nrow(pend$districts), nrow(pend$rounds), nrow(pend$held), nrow(pend$omitted), pend$older_partial_rounds))
   if (!is.null(geo)) msg(sprintf("Campaign geography: %d rounds, %d NID (all provinces), %d sNID (some provinces), %d not verified", nrow(geo), sum(geo$geo_type == "NID"), sum(geo$geo_type == "sNID"), sum(geo$geo_type == "")))
   camp <- sc$camp; long <- sc$long
