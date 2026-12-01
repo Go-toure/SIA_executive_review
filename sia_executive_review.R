@@ -422,32 +422,14 @@ score_campaigns <- function(units, lqas, prefixes, lqas_max, scope = NULL, im = 
       gq <- gq %>% filter(key != cc$key[1])
     }
   }
-  # 4th pass (campaigns still without LQAS): an LQAS group whose campaign code is not a campaign of the country in this review (a code the calendar
-  # does not know, e.g. DRC-2026-sNIDs-04-nOPV written for DRC-2026-09-sNID_nOPV_bOPV) goes to the country's most recent campaign that had started when
-  # its LQAS began (within 90 days), only when that campaign has no LQAS yet. A group already linked to a campaign is never taken.
-  if (!is.null(lqas) && nrow(lqas)) {
-    claimed <- unique(na.omit(camp$lkey[!is.na(camp$lq_lots)]))
-    gq4 <- lqas %>% filter(!is.na(lqas_date)) %>% mutate(ctry = toupper(str_squish(lq_country)), rs = norm_resp(Response)) %>%
-      group_by(ctry, key, rs) %>% summarise(n = n(), first = min(lqas_date), last = max(lqas_date), .groups = "drop") %>% filter(!key %in% claimed)
-    camp_ctry <- toupper(str_squish(camp$Country)); camp_rs <- norm_resp(camp$Response)
-    for (g in seq_len(nrow(gq4))) {
-      cm <- which(camp_ctry == gq4$ctry[g])
-      if (!length(cm) || gq4$rs[g] %in% camp_rs[cm]) next          # the code is a campaign of the country: the passes above decide
-      st <- cm[which(camp$date[cm] <= gq4$first[g] + 3 & gq4$first[g] <= camp$date[cm] + 90)]
-      if (!length(st)) next
-      i <- st[which.max(camp$date[st])]
-      if (!is.na(camp$lq_lots[i])) next
-      m <- sumlq(lqas %>% filter(key == gq4$key[g], !is.na(lqas_date), lqas_date >= camp$date[i] - 14), "key")
-      if (!nrow(m)) next
-      for (cn in lq_cols) camp[[cn]][i] <- m[[cn]][1]
-      camp$lkey[i] <- gq4$key[g]
-    }
-  }
   # LQ1 : districts in scope compared with districts in LQAS
   rn_ <- round_num(camp$Round_Add); ym_ <- resp_ym(camp$Response)
   ld <- NULL
   if (!is.null(lqas) && nrow(lqas)) ld <- bind_rows(lqas %>% transmute(key = key, dn = normd(district)), lqas %>% filter(!is.na(key2)) %>% transmute(key = key2, dn = normd(district))) %>% filter(!is.na(dn), dn != "") %>% distinct()
   ldl <- if (!is.null(ld)) split(ld$dn, ld$key) else list()
+  # names as written (the matching below compares spellings, not the normalised keys)
+  lab_sc <- if (!is.null(scope)) tapply(scope$sc_district, scope$dn, function(v) v[1]) else NULL
+  lab_lq <- if (!is.null(lqas) && nrow(lqas)) tapply(as.character(lqas$district), normd(lqas$district), function(v) v[1]) else NULL
   sc_info <- lapply(seq_len(nrow(camp)), function(i) {
     ctry <- toupper(str_squish(camp$Country[i])); rs <- norm_resp(camp$Response[i]); d <- NULL; src <- NA_character_
     if (!is.null(scope)) {
@@ -458,7 +440,7 @@ score_campaigns <- function(units, lqas, prefixes, lqas_max, scope = NULL, im = 
     if (!length(d)) { d <- units$dn[units$key == camp$key[i]]; src <- "admin" }
     d <- unique(d[!is.na(d) & d != ""])
     got <- if (!is.na(camp$lkey[i])) ldl[[camp$lkey[i]]] else NULL
-    c(n = length(d), hit = length(intersect(d, got)), src = src)
+    c(n = length(d), hit = length(intersect(d, got)) + fuzzy_name_hits(d, got, lab_sc, lab_lq), src = src)
   })
   camp$lq_scope_n <- as.integer(map_chr(sc_info, "n")); camp$lq_scope_hit <- as.integer(map_chr(sc_info, "hit")); camp$scope_src <- map_chr(sc_info, "src")
   camp$lq_scope_pct <- ifelse(camp$lq_scope_n > 0, 100 * camp$lq_scope_hit / camp$lq_scope_n, NA_real_)
@@ -951,6 +933,32 @@ reconcile_district_names <- function(s, a, min_score = 0.82, margin = 0.04) {
   if (length(extra_rows)) a <- bind_rows(a, bind_rows(extra_rows))
   a$dn <- a$dn_new; a$dn_new <- NULL
   list(a = a, matches = if (length(rows)) bind_rows(rows) else none)
+}
+
+# Districts of the scope that have an LQAS result under another spelling (same matching rules as for the admin data): number of scope districts to add to the exact matches.
+fuzzy_name_hits <- function(d, got, lab_d = NULL, lab_g = NULL, min_score = 0.82, margin = 0.04) {
+  ud <- setdiff(d, got); ug <- setdiff(got, d)
+  if (!length(ud) || !length(ug)) return(0L)
+  lbl <- function(k, map) { l <- if (is.null(map)) rep(NA_character_, length(k)) else unname(map[k]); ifelse(is.na(l), k, l) }
+  vs <- lapply(lbl(ud, lab_d), .dvar); vg <- lapply(lbl(ug, lab_g), .dvar)
+  sm <- matrix(0, length(ud), length(ug))
+  for (i in seq_along(ud)) for (j in seq_along(ug)) sm[i, j] <- .dscore(vs[[i]], vg[[j]])$score
+  hit <- character(0)
+  repeat {
+    if (!any(sm >= min_score)) break
+    m <- which(sm == max(sm), arr.ind = TRUE)[1, ]; i <- m[1]; j <- m[2]; v <- sm[i, j]
+    si <- sort(sm[i, ], decreasing = TRUE)[2]; sj <- sort(sm[, j], decreasing = TRUE)[2]
+    if ((is.na(si) || v - si >= margin) && (is.na(sj) || v - sj >= margin)) hit <- c(hit, ud[i])
+    sm[i, ] <- 0; sm[, j] <- 0
+  }
+  # a scope district that is only a second spelling of a district already matched (the scope lists it twice) is covered by the same LQAS lot
+  ok_how <- c("same name (accents, separators and the bracket ignored)", "known alternative name", "similar spelling")
+  have <- c(intersect(d, got), hit); rest <- setdiff(ud, hit); extra <- 0L
+  if (length(rest) && length(have)) for (k in rest) {
+    sc <- vapply(have, function(h) { r <- .dscore(.dvar(lbl(k, lab_d)), .dvar(lbl(h, lab_d))); if (r$how %in% ok_how) r$score else 0 }, numeric(1))
+    o <- order(-sc); if (sc[o[1]] >= 0.83 && (length(sc) == 1 || sc[o[1]] - sc[o[2]] >= margin)) extra <- extra + 1L
+  }
+  length(hit) + extra
 }
 
 # ---- Pending admin data: districts in the scope of a campaign round that has already started (round start date inside the period) but has no admin record yet,
