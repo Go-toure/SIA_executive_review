@@ -886,6 +886,73 @@ data_completeness <- function(camp, lqas, im) {
   out %>% arrange(desc(nzchar(`To check`)), Country, Date)
 }
 
+# ---- the same district written differently in the scope file and in the admin file ----
+# A scope district with no admin record of the round is matched to an admin district of the SAME round that the scope does not list, when the two names are
+# clearly one place: same name once accents, separators and a bracket are ignored (NOSY-BORAHA (SAINTE MARIE) = SAINTE MARIE), a known alternative name
+# (FENOARIVO ATSINANANA = FENERIVE EST), a spelling a few letters apart (AMBATO BOINA = AMBATO BOENI), one name containing the other (AMPANIHY = AMPANIHY OUEST) or the
+# same first word (BEFANDRIANA AVARATRA = BEFANDRIANA NORD). Only when the match is the single best one on both sides; anything doubtful stays pending.
+.dtok <- function(x) { x <- toupper(iconv(as.character(x), to = "ASCII//TRANSLIT")); x <- gsub("'", "", x); x <- str_replace_all(x, "[^A-Z0-9]+", " ")
+  str_squish(str_replace_all(x, "\\b(DISTRICT|DS|HEALTH|ZONE|COMMUNE|COUNCIL|CITY|TOWN|MUNICIPALITY|MUNICIPAL|EX)\\b", " ")) }
+.dvar <- function(x) { x <- as.character(x); br <- str_match(x, "\\(([^)]*)\\)")[, 2]
+  v <- c(.dtok(x), .dtok(str_replace(x, "\\([^)]*\\)", " ")), if (!is.na(br)) .dtok(br)); unique(v[nzchar(v)]) }
+.DIST_ALIAS <- list(c("FENOARIVOATSINANANA", "FENERIVEEST"), c("FENOARIVOAFOVOANY", "FENOARIVOBE"), c("QUISSAMA", "QUICAMA"), c("NAMIBE", "MOCAMEDES"),
+                    c("TCHIKALATCHOLOHAN", "CHICALACHOLOANGA"), c("TCHIKALATCHOLOHANGA", "CHICALACHOLOANGA"))
+.dscore <- function(va, vb) {
+  best <- 0; how <- ""
+  for (x in va) for (y in vb) {
+    cx <- gsub(" ", "", x); cy <- gsub(" ", "", y)
+    if (!nzchar(cx) || !nzchar(cy)) next
+    if (cx == cy) { if (best < 1) { best <- 1; how <- "same name (accents, separators and the bracket ignored)" }; next }
+    if (any(vapply(.DIST_ALIAS, function(p) cx %in% p && cy %in% p, logical(1)))) { if (best < 0.99) { best <- 0.99; how <- "known alternative name" }; next }
+    tx <- strsplit(x, " ")[[1]]; ty <- strsplit(y, " ")[[1]]
+    sc <- 1 - drop(adist(cx, cy)) / max(nchar(cx), nchar(cy)); h <- "similar spelling"
+    sh <- if (length(tx) <= length(ty)) tx else ty; lg <- if (length(tx) <= length(ty)) ty else tx
+    if (nchar(paste(sh, collapse = "")) >= 5 && length(lg) > length(sh) && identical(lg[seq_along(sh)], sh) && sc < 0.92) { sc <- 0.92; h <- "one name contains the other" }
+    if (length(tx) > 1 && length(ty) > 1 && tx[1] == ty[1] && nchar(tx[1]) >= 6 && sc < 0.85) { sc <- 0.85; h <- "same first word" }
+    if (sc > best) { best <- sc; how <- h }
+  }
+  list(score = best, how = how)
+}
+reconcile_district_names <- function(s, a, min_score = 0.82, margin = 0.04) {
+  none <- tibble(sc_country = character(), sc_resp = character(), sc_round = integer(), `Scope district` = character(), `Admin district` = character(), How = character(), Score = numeric())
+  keys <- s %>% distinct(sc_country, sc_resp, sc_round); rows <- list(); extra_rows <- list(); a$dn_new <- a$dn
+  for (k in seq_len(nrow(keys))) {
+    ia <- which(a$sc_country == keys$sc_country[k] & a$sc_resp == keys$sc_resp[k] & a$sc_round == keys$sc_round[k]); if (!length(ia)) next
+    ss <- s %>% filter(sc_country == keys$sc_country[k], sc_resp == keys$sc_resp[k], sc_round == keys$sc_round[k]) %>% distinct(dn, sc_district)
+    us <- ss[!ss$dn %in% a$dn[ia], , drop = FALSE]; ua <- ia[!a$dn[ia] %in% ss$dn]
+    if (!nrow(us)) next
+    vs <- lapply(us$sc_district, .dvar); va <- lapply(a$dlab[ua], .dvar)
+    sm <- matrix(0, nrow(us), length(ua)); hm <- matrix("", nrow(us), length(ua))
+    for (i in seq_len(nrow(us))) for (j in seq_along(ua)) { r <- .dscore(vs[[i]], va[[j]]); sm[i, j] <- r$score; hm[i, j] <- r$how }
+    repeat {
+      if (!any(sm >= min_score)) break
+      m <- which(sm == max(sm), arr.ind = TRUE)[1, ]; i <- m[1]; j <- m[2]; v <- sm[i, j]
+      si <- sort(sm[i, ], decreasing = TRUE)[2]; sj <- sort(sm[, j], decreasing = TRUE)[2]
+      if ((is.na(si) || v - si >= margin) && (is.na(sj) || v - sj >= margin)) {
+        a$dn_new[ua[j]] <- us$dn[i]
+        rows[[length(rows) + 1]] <- tibble(sc_country = keys$sc_country[k], sc_resp = keys$sc_resp[k], sc_round = keys$sc_round[k], `Scope district` = us$sc_district[i],
+                                           `Admin district` = as.character(a$dlab[ua[j]]), How = hm[i, j], Score = round(v, 2))
+      }
+      sm[i, ] <- 0; sm[, j] <- 0
+    }
+    # a scope district still without admin record that is the same place as ANOTHER district of the same scope (the scope lists it twice with two spellings, e.g. CATCHIUNGO and
+    # CACHIUNGO): the country reported it once, under the spelling that has the record; it is not missing. Strict: only same name, known alternative name or a few letters apart.
+    left <- us[!us$dn %in% a$dn_new[ia], , drop = FALSE]; twin <- ss[ss$dn %in% a$dn_new[ia], , drop = FALSE]
+    if (nrow(left) && nrow(twin)) for (i in seq_len(nrow(left))) {
+      vl <- .dvar(left$sc_district[i]); sc <- numeric(nrow(twin)); ok <- logical(nrow(twin))
+      for (j in seq_len(nrow(twin))) { r <- .dscore(vl, .dvar(twin$sc_district[j])); sc[j] <- r$score; ok[j] <- r$how %in% c("same name (accents, separators and the bracket ignored)", "known alternative name", "similar spelling") }
+      sc[!ok] <- 0; o <- order(-sc); if (sc[o[1]] < 0.83 || (length(sc) > 1 && sc[o[1]] - sc[o[2]] < margin)) next
+      src_row <- ia[which(a$dn_new[ia] == twin$dn[o[1]])[1]]
+      extra_rows[[length(extra_rows) + 1]] <- a[src_row, , drop = FALSE] %>% mutate(dn = left$dn[i], dn_new = left$dn[i], dlab = as.character(dlab))
+      rows[[length(rows) + 1]] <- tibble(sc_country = keys$sc_country[k], sc_resp = keys$sc_resp[k], sc_round = keys$sc_round[k], `Scope district` = left$sc_district[i],
+                                         `Admin district` = as.character(a$dlab[src_row]), How = sprintf("the scope lists this district twice (%s); reported once", twin$sc_district[o[1]]), Score = round(sc[o[1]], 2))
+    }
+  }
+  if (length(extra_rows)) a <- bind_rows(a, bind_rows(extra_rows))
+  a$dn <- a$dn_new; a$dn_new <- NULL
+  list(a = a, matches = if (length(rows)) bind_rows(rows) else none)
+}
+
 # ---- Pending admin data: districts in the scope of a campaign round that has already started (round start date inside the period) but has no admin record yet,
 # or a record without the vaccinated figure. Scope file (districts planned per round) compared with the admin file.
 pending_admin <- function(adm, scope, from, to, asof, lqas = NULL, im = NULL, recent_days = 90, status = NULL) {
@@ -893,8 +960,8 @@ pending_admin <- function(adm, scope, from, to, asof, lqas = NULL, im = NULL, re
   s <- scope %>% filter(!is.na(sc_start), sc_start >= from, sc_start <= to, sc_start <= asof, !is.na(sc_round)) %>%
     distinct(sc_country, sc_resp, sc_round, sc_campaign, sc_roundlab, sc_start, sc_province, sc_district, dn)
   a <- adm %>% filter(!is.na(Response), Response != "") %>%
-    transmute(sc_country = toupper(str_squish(Country)), sc_resp = norm_resp(Response), sc_resp_label = Response, sc_round = round_num(Round_Add), dn = normd(District), got_vacc = !is.na(Vacc), dt = SIA_date) %>%
-    group_by(sc_country, sc_resp, sc_round, dn) %>% summarise(n_rec = n(), got_vacc = any(got_vacc), sc_resp_label = first(sc_resp_label), dt = min(dt, na.rm = TRUE), .groups = "drop")
+    transmute(sc_country = toupper(str_squish(Country)), sc_resp = norm_resp(Response), sc_resp_label = Response, sc_round = round_num(Round_Add), dn = normd(District), dlab = District, got_vacc = !is.na(Vacc), dt = SIA_date) %>%
+    group_by(sc_country, sc_resp, sc_round, dn) %>% summarise(n_rec = n(), got_vacc = any(got_vacc), sc_resp_label = first(sc_resp_label), dlab = first(dlab), dt = min(dt, na.rm = TRUE), .groups = "drop")
   # rounds on hold (or test campaigns) that have no admin record at all were not implemented: they are not pending. A round on hold that does have admin data clearly took place and stays.
   held <- NULL
   if (!is.null(status)) {
@@ -919,6 +986,9 @@ pending_admin <- function(adm, scope, from, to, asof, lqas = NULL, im = NULL, re
       mutate(sc_resp = need$sc_resp[i], sc_round = need$sc_round[i], via = sprintf("%s Rnd%s", cand$lab[1], cand$sc_round[1]))
   }
   if (length(alias)) a <- bind_rows(a, alias)
+  rec <- reconcile_district_names(s, a); a <- rec$a
+  name_matches <- rec$matches %>% left_join(s %>% distinct(sc_country, sc_resp, sc_round, sc_campaign, sc_roundlab), by = c("sc_country", "sc_resp", "sc_round")) %>%
+    transmute(Country = nice_country(sc_country), Campaign = sc_campaign, Round = sc_roundlab, `Scope district`, `Admin district`, How, Score) %>% arrange(Country, Campaign, Round, `Scope district`)
   d <- s %>% left_join(a, by = c("sc_country", "sc_resp", "sc_round", "dn")) %>%
     mutate(status = case_when(is.na(n_rec) ~ "No admin record", !got_vacc ~ "Record without vaccinated figure", TRUE ~ "Reported"), days = as.numeric(asof - sc_start))
   rnd <- d %>% group_by(sc_country, sc_resp, sc_round) %>% summarise(
@@ -956,8 +1026,10 @@ pending_admin <- function(adm, scope, from, to, asof, lqas = NULL, im = NULL, re
   det <- d %>% inner_join(keep, by = c("sc_country", "sc_resp", "sc_round")) %>% filter(status != "Reported") %>%
     transmute(Country = nice_country(sc_country), Campaign = sc_campaign, Round = sc_roundlab, `Round start` = sc_start, `Days since start` = days, Province = sc_province, District = sc_district, Status = status) %>%
     arrange(`Days since start`, Country, Campaign, Round, Province, District)
-  list(rounds = shown, districts = det, asof = asof, recent_days = recent_days, older_partial_rounds = nrow(older_partial), older_partial_districts = sum(older_partial$`Pending districts`),
+  list(rounds = shown, districts = det, name_matches = name_matches, asof = asof, recent_days = recent_days, older_partial_rounds = nrow(older_partial), older_partial_districts = sum(older_partial$`Pending districts`),
        held = if (is.null(held)) tibble() else held %>% transmute(label = sprintf("%s %s %s (%s)", nice_country(sc_country), Campaign, Round, why)),
+       table_sheet = shown %>% arrange(desc(`Days since start`)) %>% transmute(Country, Response = Campaign, `Round number` = sub("^[A-Za-z]*", "Round ", Round), `Start date` = `Round start`, `Days since start` = as.integer(`Days since start`),
+                                                                               Status, `Districts pending` = sprintf("%d of %d", `Pending districts`, `Districts in scope`)),
        table = shown %>% arrange(desc(`Days since start`)) %>% transmute(Country, Response = Campaign, `Round number` = sub("^[A-Za-z]*", "Round ", Round), `Start date` = `Round start`, `Days since start` = as.integer(`Days since start`)),
        omitted = omitted %>% transmute(label = sprintf("%s %s %s (%d districts, %d days)", Country, Campaign, Round, `Pending districts`, as.integer(`Days since start`))))
 }
@@ -1337,7 +1409,8 @@ write_workbook <- function(res, file) {
       nt <- nrow(res$pending$rounds) + 3
       writeData(wb, "Pending_admin_data", sprintf("Districts of the scope (Scope file) of rounds started between %s and %s (as of %s) with no admin record, or a record without the number vaccinated. Shown: rounds started in the last %d days, and older rounds with nothing received although an LQAS or IM exists. Districts still missing in rounds that were partly received: sheet Pending_admin_districts (a round with nothing received is pending as a whole). Not shown: %d older rounds with %d districts still without a figure (the share of complete districts of every round is in sheet Data_completeness).", format(K$from), format(K$to), format(res$pending$asof), res$pending$recent_days, res$pending$older_partial_rounds, res$pending$older_partial_districts), startRow = nt, startCol = 1)
       if (nrow(res$pending$held)) writeData(wb, "Pending_admin_data", sprintf("Left out, on hold in the scope (not yet implemented, no admin data): %s", paste(head(res$pending$held$label, 12), collapse = "; ")), startRow = nt + 2, startCol = 1)
-      add("Pending_admin_slide", res$pending$table %>% mutate(`Start date` = format(`Start date`, "%d %b %Y")), c(18, 40, 14, 14, 16))
+      add("Pending_admin_slide", (res$pending$table_sheet %||% res$pending$table) %>% mutate(`Start date` = format(`Start date`, "%d %b %Y")), c(18, 40, 14, 14, 16, 26, 16))
+      if (!is.null(res$pending$name_matches) && nrow(res$pending$name_matches)) add("Pending_name_matches", res$pending$name_matches, c(18, 34, 9, 34, 34, 52, 8))
       if (nrow(res$pending$omitted)) writeData(wb, "Pending_admin_data", sprintf("Not shown: %d older round(s) in the scope with nothing received and no LQAS or IM (probably not implemented): %s", nrow(res$pending$omitted), paste(head(res$pending$omitted$label, 12), collapse = "; ")), startRow = nt + 1, startCol = 1)
     }, error = function(e) msg("Sheet Pending_admin_data not written:", conditionMessage(e)))
   if (!is.null(res$geo) && nrow(res$geo)) tryCatch(add("Campaign_geography", res$camp %>% select(key, Country = country, Campaign = Response, Round = Round_Add) %>% inner_join(res$geo, by = "key") %>% arrange(Country, Campaign, Round) %>%
