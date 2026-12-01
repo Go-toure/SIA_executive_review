@@ -459,6 +459,7 @@ score_campaigns <- function(units, lqas, prefixes, lqas_max, scope = NULL, im = 
   camp$im_n <- NA_integer_; camp$im_n95 <- NA_integer_; camp$im_share95 <- NA_real_; camp$im_src <- NA_character_; camp$im_grp <- NA_character_
   if (!is.null(im) && nrow(im)) {
     imx <- im %>% mutate(ctry = toupper(str_squish(country)), rs = norm_resp(response), rn = round_num(round)) %>% filter(is.finite(present), present > 0)
+    imx$rid <- seq_len(nrow(imx)); imx$dnm <- normd(imx$district)
     cc <- toupper(str_squish(camp$Country)); crs <- norm_resp(camp$Response); crn <- round_num(camp$Round_Add)
     pick <- vector("list", nrow(camp))
     for (i in seq_len(nrow(camp))) { z <- imx %>% filter(ctry == cc[i], rs == crs[i], rn == crn[i]); if (nrow(z)) pick[[i]] <- list(z = z, src = "campaign code") }
@@ -482,6 +483,22 @@ score_campaigns <- function(units, lqas, prefixes, lqas_max, scope = NULL, im = 
       zz <- z %>% filter(rs == g$rs[1], rn == g$rn[1])
       pick[[i]] <- list(z = zz, src = "country and date only (code and round differ): verify")
       used <- bind_rows(used, zz %>% distinct(ctry, rs, rn))
+    }
+    # Link 4 (administrative data helps): a campaign that still has no IM although it has administrative data. When the programme filed its IM under another code or
+    # round (e.g. a June round filed under an older campaign code, whole group then given to the previous round), the records of groups not claimed by any
+    # campaign code are given, record by record, to the latest campaign whose administrative districts include the record's district and which started on or
+    # before the IM date (IM date up to 75 days after the campaign date). The records are taken from the group-level links above (never from a campaign code link).
+    adk <- units %>% transmute(key, dn) %>% filter(!is.na(dn), dn != "") %>% distinct()
+    needy <- which(map_lgl(pick, is.null)); needy <- needy[order(camp$date[needy], decreasing = TRUE)]
+    taken <- integer(0)
+    for (i in needy) {
+      dset <- adk$dn[adk$key == camp$key[i]]
+      z <- imx %>% anti_join(claimed, by = c("ctry", "rs", "rn")) %>% filter(ctry == cc[i], !is.na(im_date), im_date >= camp$first_date[i], im_date <= camp$date[i] + 75, dnm %in% dset, !(rid %in% taken))
+      if (!nrow(z) || n_distinct(z$dnm) < min(3, length(dset))) next
+      pick[[i]] <- list(z = z, src = "district and date (administrative data)"); taken <- c(taken, z$rid)
+    }
+    if (length(taken)) for (j in seq_along(pick)) if (!is.null(pick[[j]]) && pick[[j]]$src != "district and date (administrative data)" && pick[[j]]$src != "campaign code") {
+      pick[[j]]$z <- pick[[j]]$z %>% filter(!(rid %in% taken)); if (!nrow(pick[[j]]$z)) pick[j] <- list(NULL)
     }
     for (i in seq_len(nrow(camp))) if (!is.null(pick[[i]])) {
       dd <- pick[[i]]$z %>% group_by(district) %>% summarise(cv = sum(vaccinated, na.rm = TRUE) / sum(present, na.rm = TRUE), .groups = "drop")
@@ -1926,7 +1943,7 @@ build_pptx <- function(res, file, chdir) {
   nea <- res$camp %>% filter(!small, !evaluable)
   x <- pp_add(x, ft_tile(K$n_campaigns, COL$navy, "Rounds scored", sprintf("rounds with admin data (the calendar lists %d)", { cr <- suppressWarnings(sum(res$lqas_t$all$campaigns, na.rm = TRUE)); if (is.finite(cr) && cr > 0) as.integer(cr) else K$n_campaigns }), 2.6, 1.4), 0.45, 1.7, 2.6, 1.4)
   nim <- if ("im_src" %in% names(res$camp)) sum(res$camp$im_src %in% "no IM result found") else NA_integer_
-  if (!is.na(nim) && any(res$camp$im_src %in% c("campaign code", "country, round and date", "no IM result found"))) {
+  if (!is.na(nim) && any(res$camp$im_src %in% c("campaign code", "country, round and date", "district and date (administrative data)", "no IM result found"))) {
     x <- pp_add(x, ft_tile(sprintf("%d of %d", nim, K$n_campaigns), COL$red, "Rounds without IM", "no independent-monitoring result found (counted as not met)", 2.6, 1.4), 3.25, 1.7, 2.6, 1.4)
   } else {
     x <- pp_add(x, ft_tile(sprintf("%d of %d", K$n_late, K$n_campaigns), COL$red, "Late reports", sprintf("campaigns reported after %d days", CFG$delay_max_days), 2.6, 1.4), 3.25, 1.7, 2.6, 1.4)
