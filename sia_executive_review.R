@@ -1161,7 +1161,8 @@ pending_admin <- function(adm, scope, from, to, asof, lqas = NULL, im = NULL, re
        not_conducted = not_conducted,
        held = if (is.null(held)) tibble() else held %>% transmute(label = sprintf("%s %s %s (%s)", nice_country(sc_country), Campaign, Round, why)),
        table_sheet = shown %>% arrange(desc(`Days since start`)) %>% transmute(Country, Response = Campaign, `Round number` = sub("^[A-Za-z]*", "Round ", Round), `Start date` = `Round start`, `Days since start` = as.integer(`Days since start`),
-                                                                               Status, `Districts pending` = sprintf("%d of %d", `Pending districts`, `Districts in scope`)),
+                                                                               Status = ifelse(as.integer(`Days since start`) > CFG$delay_max_days, "Due", "Not due"),   # reporting is due once the round started more than the timely-reporting target (14 days) ago
+                                                                               `Districts pending` = sprintf("%d of %d", `Pending districts`, `Districts in scope`)),
        table = shown %>% arrange(desc(`Days since start`)) %>% transmute(Country, Response = Campaign, `Round number` = sub("^[A-Za-z]*", "Round ", Round), `Start date` = `Round start`, `Days since start` = as.integer(`Days since start`)),
        omitted = omitted %>% transmute(label = sprintf("%s %s %s (%d districts, %d days)", Country, Campaign, Round, `Pending districts`, as.integer(`Days since start`))))
 }
