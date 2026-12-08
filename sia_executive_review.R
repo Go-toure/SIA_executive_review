@@ -366,6 +366,20 @@ build_units <- function(adm, from, to) {
   u
 }
 
+# Several records of one district, round and vaccine with DIFFERENT populations and no Admin_3 are counted as one (the largest) by build_units, because without
+# Admin_3 they cannot be told from copies. When a country reports by sub-district site and the Admin_3 column was lost on the way (8 Dec 2026: Madagascar Round 2,
+# 2,957 sites, Admin_3 empty in the .rds), the round is undercounted: say it, with the size of what is left out.
+warn_collapsed_sites <- function(adm, from, to) {
+  x <- suppressWarnings(adm %>% filter(!is.na(SIA_date), SIA_date >= from, SIA_date <= to, !is.na(Response), Response != "", is.na(Admin_3), !is.na(PopPolio), PopPolio > 0) %>%
+    group_by(Country, Response, Round_Add, Province, District, Vaccine_type) %>%
+    summarise(n = n(), dp = n_distinct(PopPolio), kept = max(PopPolio), all_pop = sum(PopPolio), .groups = "drop") %>% filter(n > 1, dp > 1))
+  if (!nrow(x)) return(invisible(NULL))
+  r <- x %>% group_by(Country, Response, Round_Add) %>% summarise(districts = n(), records = sum(n), counted = sum(kept), would_be = sum(all_pop), .groups = "drop") %>% arrange(desc(would_be - counted))
+  msg(sprintf("CHECK: %d round(s) have districts with several records of different populations and no Admin_3; only the largest record of each district is counted (e.g. %s). If these are separate sites, the Admin_3 column was lost in the input file: the target and the vaccinated figures of these rounds are too low.",
+              nrow(r), paste(sprintf("%s %s %s: %d districts, %s records, target counted %s instead of %s", r$Country[seq_len(min(3, nrow(r)))], r$Response[seq_len(min(3, nrow(r)))], r$Round_Add[seq_len(min(3, nrow(r)))], r$districts[seq_len(min(3, nrow(r)))], format(r$records[seq_len(min(3, nrow(r)))], big.mark = ","), format(round(r$counted[seq_len(min(3, nrow(r)))]), big.mark = ","), format(round(r$would_be[seq_len(min(3, nrow(r)))]), big.mark = ",")), collapse = "; ")))
+  invisible(r)
+}
+
 score_campaigns <- function(units, lqas, prefixes, lqas_max, scope = NULL, im = NULL) {
   camp <- units %>% group_by(key, Country, Response, Round_Add) %>%
     summarise(
@@ -2125,6 +2139,7 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   date_fixes <- attr(adm, "fixes")
   if (!is.null(date_fixes) && nrow(date_fixes)) msg(sprintf("Report date corrected (wrong year, campaign date confirmed by the calendar): %d records in %d rounds, see sheet Report_date_fixes", sum(date_fixes$records), nrow(date_fixes)))
   units <- build_units(adm, from, to)
+  tryCatch(warn_collapsed_sites(adm, from, to), error = function(e) NULL)
   if (!nrow(units)) stop("No campaign with a date between ", from, " and ", to, " in the admin file.")
   sc <- score_campaigns(units, lqas, prefixes, lqas_max, scope, im)
   geo <- tryCatch(campaign_geography(units, find_input(NULL, "africa_provinces_simplified.rds", dirs), find_input(NULL, "africa_districts_simplified.rds", dirs), CFG$nid_min_share),
