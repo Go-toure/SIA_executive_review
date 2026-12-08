@@ -1593,7 +1593,7 @@ virus_by_country <- function(vir, ct = NULL, window = CFG$virus_window_days) {
       first = min(onset), last = max(onset), viruses = paste(sort(unique(virus)), collapse = ", "), .groups = "drop") %>%
     mutate(Country = nice_country(country), located = cov2 + cov1 + notcov, cov_pct = ifelse(located > 0, round(100 * (cov2 + cov1) / located, 1), NA_real_)) %>%
     arrange(desc(det), Country)
-  if (!is.null(ct) && nrow(ct)) out <- out %>% left_join(ct %>% transmute(Country = Country, score = latest_score, band = as.character(band), risk = as.character(risk), campaign = latest_response), by = "Country")
+  if (!is.null(ct) && nrow(ct)) out <- out %>% left_join(ct %>% transmute(Country = country, score = latest_score, band = as.character(band), risk = as.character(risk), campaign = latest_response), by = "Country")
   else out <- out %>% mutate(score = NA_real_, band = NA_character_, risk = NA_character_, campaign = NA_character_)
   attr(out, "last_onset") <- last; attr(out, "from_onset") <- last - window
   out
@@ -2098,7 +2098,7 @@ build_pptx <- function(res, file, chdir) {
     x <- pp_add(x, ft_tile(comma(sum(vv$det)), COL$navy, "Detections", sprintf("in %d outbreak countries", nrow(vv)), 3.5, 1.3), 9.4, 1.65, 3.5, 1.3)
     x <- pp_add(x, ft_tile(pct(100 * cv / max(tl, 1), 0), COL$green, "Covered by at least one round", sprintf("%s of %s detections with a known district", comma(cv), comma(tl)), 3.5, 1.3), 9.4, 3.05, 3.5, 1.3)
     x <- pp_add(x, ft_tile(comma(sum(vv$notcov)), COL$orange, "Not covered yet", ifelse(nrow(nc), paste(head(paste0(nc$Country, " (", nc$notcov, ")"), 3), collapse = " \u00B7 "), "none"), 3.5, 1.3), 9.4, 4.45, 3.5, 1.3)
-    x <- pp_add(x, ft_banner("Shown beside the scores, not scored. Covered = a round of the right vaccine started in the district after the onset; it does not say the child was reached.", 12.4, 0.5, COL$navy, "white", 12), 0.45, 6.95, 12.4, 0.45)
+    x <- pp_add(x, ft_banner("Shown beside the scores, not scored. Covered = a round of the right vaccine started in the district after the onset.", 12.4, 0.5, COL$navy, "white", 12), 0.45, 6.95, 12.4, 0.45)
     x
   }, error = function(e) { msg("Virus slide left out:", conditionMessage(e)); x })
 
