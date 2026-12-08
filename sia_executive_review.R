@@ -1656,7 +1656,7 @@ virus_timeline <- function(vir, adm, ctry, from = as.Date(CFG$virus_timeline_fro
   a$yl <- factor(lab[match(as.integer(format(a$SIA_date, "%Y")), yrs)], levels = lab)
   rng <- tibble(yl = factor(lab, levels = lab), d0 = as.Date(as.numeric(as.Date(sprintf("%d-01-01", yrs))) - ifelse(yrs == y0, 10, 0), origin = "1970-01-01"),
                 d1 = as.Date(pmin(as.numeric(as.Date(sprintf("%d-12-31", yrs))), as.numeric(hx)) + ifelse(yrs == max(yrs), 10, 0), origin = "1970-01-01"))
-  list(v = v, a = a, provs = provs, yrs = yrs, lab = lab, rng = rng, lo = lo, hi = hx, n_det = nrow(v), n_lines = nrow(a))
+  list(full = stringr::str_to_title(as.character(v$country[1])), v = v, a = a, provs = provs, yrs = yrs, lab = lab, rng = rng, lo = lo, hi = hx, n_det = nrow(v), n_lines = nrow(a))
 }
 
 ch_virus_timeline <- function(tl, ctry) {
@@ -1666,27 +1666,31 @@ ch_virus_timeline <- function(tl, ctry) {
   vp <- c(names(VIRUS_COL)[names(VIRUS_COL) %in% v$virus], sort(setdiff(unique(v$virus), names(VIRUS_COL))))
   vcols <- c(VIRUS_COL, setNames(rep("#7a7a7a", length(setdiff(vp, names(VIRUS_COL)))), setdiff(vp, names(VIRUS_COL))))[vp]
   ap <- names(VACC_COL)[names(VACC_COL) %in% a$cls]
-  step <- if (length(tl$yrs) <= 2) "1 month" else if (length(tl$yrs) <= 3) "2 months" else "3 months"
+  step <- if (length(tl$yrs) <= 2) "1 month" else "2 months"; brk <- function(lim) seq(as.Date(format(lim[1] + 20, "%Y-%m-01")), lim[2] - 4, by = step)
   p <- ggplot() +
     geom_rect(data = bands, aes(xmin = as.Date(-Inf), xmax = as.Date(Inf), ymin = -Inf, ymax = Inf), fill = "#f4f6f9", inherit.aes = FALSE) +
-    geom_blank(data = tl$rng, aes(x = d0), inherit.aes = FALSE) + geom_blank(data = tl$rng, aes(x = d1), inherit.aes = FALSE)
-  if (nrow(a)) p <- p + geom_segment(data = a, aes(x = SIA_date, xend = SIA_date, y = y - 0.38, yend = y + 0.38, colour = cls), linewidth = 0.7)
-  p + geom_point(data = v, aes(onset, y, fill = virus), shape = 21, colour = "white", stroke = 0.25, size = 2.7, alpha = 0.92) +
+    geom_blank(data = tl$rng, aes(x = d0), inherit.aes = FALSE) + geom_blank(data = tl$rng, aes(x = d1), inherit.aes = FALSE) +
+    geom_vline(data = tl$rng[-1, ], aes(xintercept = d0), colour = "#9aa5b4", linewidth = 0.55)
+  if (nrow(a)) p <- p + geom_segment(data = a, aes(x = SIA_date, xend = SIA_date, y = y - 0.38, yend = y + 0.38, colour = cls), linewidth = 0.85)
+  p + geom_point(data = v, aes(onset, y, fill = virus), shape = 21, colour = "white", stroke = 0.2, size = 3.2, alpha = 0.9) +
     facet_grid(. ~ yl, scales = "free_x", space = "free_x") +
     scale_y_reverse(breaks = seq_len(n), labels = tl$provs, expand = expansion(add = 0.6)) +
-    scale_x_date(date_breaks = step, date_labels = "%b %Y", expand = expansion(add = 3)) +
-    scale_fill_manual(values = vcols, breaks = vp, name = "Virus", guide = guide_legend(order = 1, override.aes = list(shape = 21, size = 3.2))) +
-    scale_colour_manual(values = VACC_COL, breaks = ap, name = "Round started", guide = guide_legend(order = 2, override.aes = list(linewidth = 1.3))) +
-    labs(title = sprintf("Provincial distribution of poliovirus detections and SIAs implemented, %s", ctry),
-         subtitle = sprintf("Dots: detections by onset date (line list). Lines: round start by province (admin data). Detections: %d | rounds drawn: %d", tl$n_det, tl$n_lines),
-         x = NULL, y = NULL, caption = "Shown beside the scores, not scored. A line is a round that started in a district of the province (provinces matched by name; a round under another province name is not drawn). It does not say the child was reached.") +
-    theme_sia() + theme(legend.position = "right", strip.text = element_text(face = "bold", size = 11), axis.text.x = element_text(angle = 45, hjust = 1, size = 7.5),
-                        axis.text.y = element_text(size = 9), panel.spacing.x = unit(0.5, "lines"), plot.subtitle = element_text(size = 9, colour = COL$muted, hjust = 0),
-                        plot.caption = element_text(size = 8, colour = COL$muted, hjust = 0), panel.grid.major = element_line(colour = "#ebeef2", linewidth = 0.4))
+    scale_x_date(breaks = brk, date_labels = "%b %Y", expand = expansion(add = 3)) +
+    scale_fill_manual(values = vcols, breaks = vp, name = "Legend", guide = guide_legend(order = 1, override.aes = list(shape = 21, size = 3.6))) +
+    scale_colour_manual(values = VACC_COL, breaks = ap, name = NULL, guide = guide_legend(order = 2, override.aes = list(linewidth = 1.4))) +
+    labs(title = sprintf("Provincial distribution of poliovirus detections and SIAs implemented, %s", ifelse(is.null(tl$full), ctry, tl$full)),
+         subtitle = sprintf("Dots: detections by onset date (line list). Lines: round start by province (admin data). Detections: %d; rounds drawn: %d", tl$n_det, tl$n_lines),
+         x = "Month-Year", y = "Province", caption = "Shown beside the scores, not scored. A line is a round that started in a district of the province (provinces matched by name; a round under another province name is not drawn). It does not say the child was reached.") +
+    theme_sia() + theme(legend.position = "right", legend.title = element_text(size = 11, colour = "#1d2530"), legend.text = element_text(size = 9.5, colour = "#1d2530"),
+                        plot.title = element_text(family = "", face = "plain", size = 14, colour = "#1d2530"),
+                        strip.text = element_text(face = "bold", size = 12, colour = "#1d2530"), axis.text.x = element_text(angle = 45, hjust = 1, size = 8.5, colour = "#5b6675"),
+                        axis.text.y = element_text(size = 10, colour = "#5b6675"), axis.title = element_text(size = 11, colour = "#1d2530"), panel.spacing.x = unit(0, "lines"),
+                        plot.subtitle = element_text(size = 9.5, colour = "#5b6675", hjust = 0), plot.caption = element_text(size = 8.5, colour = "#5b6675", hjust = 0),
+                        panel.grid.major = element_line(colour = "#ebeef2", linewidth = 0.45), panel.grid.minor = element_blank())
 }
 
 virus_timeline_file <- function(chdir, ctry) file.path(chdir, paste0("13_virus_timeline_", tolower(gsub("[^A-Za-z0-9]+", "_", ctry)), ".png"))
-virus_timeline_dim <- function(tl) c(15, max(3.8, 0.3 * length(tl$provs) + 2.6))
+virus_timeline_dim <- function(tl) c(15, max(4.2, 0.36 * length(tl$provs) + 2.6))
 
 
 # ----------------------------------------------------------------------------- reading notes (kept in the workbook, not on the slides)
