@@ -1415,7 +1415,7 @@ save_png <- function(p, file, w = 9, h = 6.2) {
 
 # Admin data pending: a clean table image (one row per round) to paste into a slide. Status: Due = the round started more than CFG$delay_max_days ago.
 ops_last_seen <- function(ledger = CFG$ops_ledger) {
-  # newest "first_seen" time in the Operations Center ledger = when the newest admin file from a country was seen; NA when the ledger is not there
+  # newest "first_seen" time in the Operations Center ledger = when the newest admin file SUBMITTED BY A COUNTRY was seen (it is not the date of an admin dataset); NA when the ledger is not there
   tryCatch({
     if (is.null(ledger) || !file.exists(ledger)) return(NA_character_)
     x <- paste(readLines(ledger, warn = FALSE, encoding = "UTF-8"), collapse = " ")
@@ -1431,7 +1431,7 @@ feed_line <- function(admin_path, adm) {
   sv <- if (!is.null(admin_path) && length(admin_path) && !is.na(admin_path) && file.exists(admin_path)) format(file.info(admin_path)$mtime, "%d %b %Y") else "n/a"
   ops <- ops_last_seen()
   paste0("Admin records end ", if (is.finite(end)) format(as.Date(end), "%d %b %Y") else "n/a", "  \u00B7  admin file saved ", sv,
-         if (!is.na(ops)) paste0("  \u00B7  newest admin file seen by the Operations Center ", format(as.Date(ops), "%d %b %Y")) else "")
+         if (!is.na(ops)) paste0("  \u00B7  newest country submission seen by the Operations Center ", format(as.Date(ops), "%d %b %Y")) else "")
 }
 
 ch_pending_table <- function(rounds, asof = Sys.Date(), delay = CFG$delay_max_days, feed = NULL) {
@@ -1588,7 +1588,7 @@ add_pending_sheets <- function(wb, add, res, from, to) {
 data_stamp <- function(admin_path, adm, lqas_path, lqas_max, scope_path, im_path, from, to, mode) {
   mt <- function(p) if (is.null(p) || length(p) == 0 || is.na(p) || !file.exists(p)) "n/a" else format(file.info(p)$mtime, "%Y-%m-%d %H:%M")
   fl <- function(p) if (is.null(p) || length(p) == 0 || is.na(p)) "not found" else basename(p)
-  tibble(Item = c("Run date", "Run mode", "Period", "Admin file", "Admin file saved", "Admin records end", "LQAS file", "LQAS file saved", "LQAS results end", "Scope file", "Scope file saved", "IM file", "IM file saved", "Newest admin file seen by the Operations Center"),
+  tibble(Item = c("Run date", "Run mode", "Period", "Admin file", "Admin file saved", "Admin records end", "LQAS file", "LQAS file saved", "LQAS results end", "Scope file", "Scope file saved", "IM file", "IM file saved", "Newest country submission seen by the Operations Center"),
          Value = c(format(Sys.Date()), mode, paste(format(from), "to", format(to)), fl(admin_path), mt(admin_path), format(suppressWarnings(max(adm$SIA_date, na.rm = TRUE))),
                    fl(lqas_path), mt(lqas_path), ifelse(is.na(lqas_max), "n/a", format(lqas_max)), fl(scope_path), mt(scope_path), fl(im_path), mt(im_path), ifelse(is.na(ops_last_seen()), "not available", ops_last_seen())))
 }
