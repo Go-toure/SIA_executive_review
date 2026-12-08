@@ -53,6 +53,7 @@ CFG <- list(
   dashboard_dir  = "C:/Users/TOURE/Documents/AFRO-SIA_Dashboard",
   extra_dirs     = "C:/Users/TOURE/Documents/Gith_repositories/AFRO-Dash/input",   # other folders searched for the input files (newest file wins)
   scope_status_dirs = "C:/Users/TOURE/Documents/Gith_repositories/refresh_dash_inputs/data",   # scope_.csv (rounds on hold) is searched here
+  ops_ledger     = "C:/Users/TOURE/Documents/Gith_repositories/AFRO_admin_operations_center/ops_work/workspace/submissions/ledger.json",   # Operations Center ledger of admin files received (read only, to show when the newest file arrived)
   pending_days   = 60,  # pending admin data: rounds that started within this many days (an older round is listed only when nothing at all was received although an LQAS or IM exists; an older round with nothing in admin, LQAS or IM is listed in sheet Not_conducted_rounds as not conducted)
   nid_min_share  = 1,   # a campaign is a NID when at least this share of the country's provinces took part (1 = all provinces), otherwise an sNID
   admin_file     = NULL,            # NULL = look in <dashboard_dir>/input
@@ -1413,7 +1414,27 @@ save_png <- function(p, file, w = 9, h = 6.2) {
 }
 
 # Admin data pending: a clean table image (one row per round) to paste into a slide. Status: Due = the round started more than CFG$delay_max_days ago.
-ch_pending_table <- function(rounds, asof = Sys.Date(), delay = CFG$delay_max_days) {
+ops_last_seen <- function(ledger = CFG$ops_ledger) {
+  # newest "first_seen" time in the Operations Center ledger = when the newest admin file from a country was seen; NA when the ledger is not there
+  tryCatch({
+    if (is.null(ledger) || !file.exists(ledger)) return(NA_character_)
+    x <- paste(readLines(ledger, warn = FALSE, encoding = "UTF-8"), collapse = " ")
+    m <- regmatches(x, gregexpr('"first_seen": *"[0-9]{4}-[0-9]{2}-[0-9]{2}', x))[[1]]
+    if (!length(m)) return(NA_character_)
+    max(sub('.*"([0-9]{4}-[0-9]{2}-[0-9]{2})$', "\\1", m))
+  }, error = function(e) NA_character_)
+}
+
+feed_line <- function(admin_path, adm) {
+  # one line that says how far the admin data goes, so "pending" is never read as "not loaded yet" without the dates
+  end <- suppressWarnings(max(adm$SIA_date, na.rm = TRUE))
+  sv <- if (!is.null(admin_path) && length(admin_path) && !is.na(admin_path) && file.exists(admin_path)) format(file.info(admin_path)$mtime, "%d %b %Y") else "n/a"
+  ops <- ops_last_seen()
+  paste0("Admin records end ", if (is.finite(end)) format(as.Date(end), "%d %b %Y") else "n/a", "  \u00B7  admin file saved ", sv,
+         if (!is.na(ops)) paste0("  \u00B7  newest admin file seen by the Operations Center ", format(as.Date(ops), "%d %b %Y")) else "")
+}
+
+ch_pending_table <- function(rounds, asof = Sys.Date(), delay = CFG$delay_max_days, feed = NULL) {
   if (is.null(rounds) || !nrow(rounds)) return(NULL)
   d <- rounds %>% arrange(desc(`Days since start`)) %>%
     transmute(Country, Campaign, Round = sub("^[A-Za-z]*", "Round ", Round), Start = format(as.Date(`Round start`), "%d %b %Y"), Days = as.integer(`Days since start`),
@@ -1441,7 +1462,8 @@ ch_pending_table <- function(rounds, asof = Sys.Date(), delay = CFG$delay_max_da
     geom_rect(data = d, aes(xmin = 83, xmax = 89, ymin = y - 0.09, ymax = y + 0.09), fill = "#EDF1F5") +
     geom_rect(data = d, aes(xmin = 83, xmax = 83 + 6 * share, ymin = y - 0.09, ymax = y + 0.09), fill = COL$orange) +
     geom_text(data = d, aes(x = 99.5, y = y, label = sprintf("%d of %d", Pend, Scope)), hjust = 1, size = 4.8, colour = COL$text) +
-    annotate("text", x = 2, y = -n - 1.0, label = "Source: administrative data against the campaign scope  ·  rounds on hold are left out", hjust = 0, size = 3.5, colour = "#8493A2") +
+    annotate("text", x = 2, y = -n - 0.85, label = "Source: administrative data against the campaign scope  ·  rounds on hold are left out", hjust = 0, size = 3.5, colour = "#8493A2") +
+    annotate("text", x = 2, y = -n - 1.2, label = if (is.null(feed) || !nzchar(feed)) "" else feed, hjust = 0, size = 3.5, colour = "#8493A2") +
     coord_cartesian(xlim = c(0, 100), ylim = c(-n - 1.5, 3.9), expand = FALSE) + theme_void() + theme(plot.margin = margin(0, 0, 0, 0))
 }
 
@@ -1566,9 +1588,9 @@ add_pending_sheets <- function(wb, add, res, from, to) {
 data_stamp <- function(admin_path, adm, lqas_path, lqas_max, scope_path, im_path, from, to, mode) {
   mt <- function(p) if (is.null(p) || length(p) == 0 || is.na(p) || !file.exists(p)) "n/a" else format(file.info(p)$mtime, "%Y-%m-%d %H:%M")
   fl <- function(p) if (is.null(p) || length(p) == 0 || is.na(p)) "not found" else basename(p)
-  tibble(Item = c("Run date", "Run mode", "Period", "Admin file", "Admin file saved", "Admin records end", "LQAS file", "LQAS file saved", "LQAS results end", "Scope file", "Scope file saved", "IM file", "IM file saved"),
+  tibble(Item = c("Run date", "Run mode", "Period", "Admin file", "Admin file saved", "Admin records end", "LQAS file", "LQAS file saved", "LQAS results end", "Scope file", "Scope file saved", "IM file", "IM file saved", "Newest admin file seen by the Operations Center"),
          Value = c(format(Sys.Date()), mode, paste(format(from), "to", format(to)), fl(admin_path), mt(admin_path), format(suppressWarnings(max(adm$SIA_date, na.rm = TRUE))),
-                   fl(lqas_path), mt(lqas_path), ifelse(is.na(lqas_max), "n/a", format(lqas_max)), fl(scope_path), mt(scope_path), fl(im_path), mt(im_path)))
+                   fl(lqas_path), mt(lqas_path), ifelse(is.na(lqas_max), "n/a", format(lqas_max)), fl(scope_path), mt(scope_path), fl(im_path), mt(im_path), ifelse(is.na(ops_last_seen()), "not available", ops_last_seen())))
 }
 
 write_pending_workbook <- function(res, file, from, to) {
@@ -2112,6 +2134,7 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   msg("Scope status (rounds on hold):", ifelse(is.na(st_path) || is.null(scope_status), "scope_.csv not found: rounds on hold cannot be left out", st_path))
   shape_geo <- tryCatch(load_shape_geo(find_input(NULL, "africa_districts_simplified.rds", dirs)), error = function(e) { msg("Shapefile could not be read for the district matching:", conditionMessage(e)); NULL })
   pend <- tryCatch(pending_admin(adm, scope, from, to, min(to, Sys.Date()), lqas, im, CFG$pending_days, scope_status, shape_geo), error = function(e) { msg("Pending admin data could not be built:", conditionMessage(e)); NULL })
+  if (!is.null(pend)) pend$feed <- feed_line(admin_path, adm)
   if (!is.null(pend)) msg(sprintf("Pending admin data: %d districts listed (partly received rounds) in %d rounds pending (left out: %d rounds on hold or not conducted (%d of them with data of the country under another code to check), %d older rounds with records but no vaccinated figure, %d older rounds with a few districts missing; see sheet Not_conducted_rounds)", nrow(pend$districts), nrow(pend$rounds), nrow(pend$not_conducted), sum(nzchar(pend$not_conducted$Check)), nrow(pend$omitted), pend$older_partial_rounds))
   if (!is.null(geo)) msg(sprintf("Campaign geography: %d rounds, %d NID (all provinces), %d sNID (some provinces), %d not verified", nrow(geo), sum(geo$geo_type == "NID"), sum(geo$geo_type == "sNID"), sum(geo$geo_type == "")))
   camp <- sc$camp; long <- sc$long
@@ -2121,7 +2144,7 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   if (identical(only, "pending")) {
     res <- list(pending = pend, completeness = compl, stamp = stamp)
     write_pending_workbook(res, file.path(out_dir, "SIA_pending_admin.xlsx"), from, to); msg("Workbook written: SIA_pending_admin.xlsx")
-    if (!is.null(pend) && nrow(pend$rounds)) tryCatch(save_png(ch_pending_table(pend$rounds, pend$asof), file.path(chdir, "11_pending_admin_table.png"), 13, 0.5 * (nrow(pend$rounds) + 5.4)), error = function(e) msg("Pending admin table image failed:", conditionMessage(e)))
+    if (!is.null(pend) && nrow(pend$rounds)) tryCatch(save_png(ch_pending_table(pend$rounds, pend$asof, feed = pend$feed), file.path(chdir, "11_pending_admin_table.png"), 13, 0.5 * (nrow(pend$rounds) + 5.4)), error = function(e) msg("Pending admin table image failed:", conditionMessage(e)))
     saveRDS(res, file.path(out_dir, "SIA_pending_admin.rds"))
     msg(sprintf("Done (pending only) in %.0f s. Output folder: %s", as.numeric(difftime(Sys.time(), t0, units = "secs")), out_dir)); return(invisible(res))
   }
@@ -2146,7 +2169,7 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   if (want("05")) save_png(ch_dq(camp, long), file.path(chdir, "05_data_quality.png"), 6.7, 4.7)
   if (want("08")) save_png(ch_refusal(camp), file.path(chdir, "08_refusals_lq4.png"), 8.6, max(4.2, 0.26 * nrow(latest_lqas_campaign(camp)) + 1.4))
   if (want("09")) save_png(ch_im(res$imq), file.path(chdir, "09_im_social_mobilisation_vs_coverage.png"), 9.2, 5.6)
-  if (want("11") && !is.null(res$pending$rounds) && nrow(res$pending$rounds)) tryCatch(save_png(ch_pending_table(res$pending$rounds, res$pending$asof), file.path(chdir, "11_pending_admin_table.png"), 13, 0.5 * (nrow(res$pending$rounds) + 5.4)),
+  if (want("11") && !is.null(res$pending$rounds) && nrow(res$pending$rounds)) tryCatch(save_png(ch_pending_table(res$pending$rounds, res$pending$asof, feed = res$pending$feed), file.path(chdir, "11_pending_admin_table.png"), 13, 0.5 * (nrow(res$pending$rounds) + 5.4)),
                                                                          error = function(e) msg("Pending admin table image failed:", conditionMessage(e)))
   if (want("06")) save_png(ch_lqas_all(lt), file.path(chdir, "06_lqas_passed_all.png"), 8.6, 5)
   if (want("07")) save_png(ch_lqas_zoom(lt, zoom), file.path(chdir, "07_lqas_passed_zoom.png"), 8.6, 5)
