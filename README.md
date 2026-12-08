@@ -36,3 +36,11 @@ Packages: dplyr, tidyr, stringr, lubridate, ggplot2, scales, purrr, tibble, forc
 
 The standards (thresholds) are working defaults in the `CFG` block at the top of the script, to be confirmed by the technical team.
 Report dates that fall before the campaign ("date error") are corrected when the cause is a wrong year and the campaign calendar (`lookup.xlsx`) confirms the campaign date.
+
+## Single views (8 Dec 2026): pending only, one chart, Data_as_of
+
+- `--only pending` (job `sia_pending`, about 30 s): reads the current inputs and writes only `SIA_pending_admin.xlsx` (`Data_as_of`, `Data_completeness`, `Pending_admin_data`, `Pending_admin_districts`, `Pending_admin_slide`, `Pending_name_matches`, `Not_conducted_rounds`) and chart 11 (the "Admin data pending" table). Same functions as the full review, so the same figures. Default period: 1 January of this year up to today (not up to the last admin date, so a round that started after it shows as pending).
+- `--only charts [--chart 11,06]` (job `sia_chart`): the charts 01 to 11 only (04 = the three heat maps), no workbook, narrative or deck. Without `--chart` all charts.
+- Chart 11: each orange bar is the share of the round's districts still without an admin record (pending / districts in scope); a full bar = nothing received yet; the grey track is the whole round.
+- The sheet `Data_as_of` (in the full workbook and in the pending workbook) lists the run date, the period, the files used and the end date of the admin records and of the LQAS results. The chat reads it to say how old the figures are.
+- The chat reads any sheet with the tool `review_sheet` and any chart with `review_chart`; the standards and their confirmation status are in `catalog/review_standards.json` of the agent repository (`python tools/review_tools.py --check` compares them with `CFG`).

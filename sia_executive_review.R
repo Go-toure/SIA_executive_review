@@ -1545,6 +1545,44 @@ reading_notes <- function(res) {
 }
 
 # ----------------------------------------------------------------------------- 8. EXCEL
+# sheets about pending admin data, written by the full review and by the "pending only" run (one definition)
+add_pending_sheets <- function(wb, add, res, from, to) {
+  if (!is.null(res$completeness) && nrow(res$completeness)) tryCatch(add("Data_completeness", res$completeness, c(18, 34, 9, 12, 10, 22, 22, 12, 46, 46, 60, 60, 44)), error = function(e) msg("Sheet Data_completeness not written:", conditionMessage(e)))
+  if (!is.null(res$pending) && nrow(res$pending$rounds)) tryCatch({
+      add("Pending_admin_data", res$pending$rounds, c(18, 34, 9, 12, 11, 11, 11, 15, 12, 11, 10, 44, 16, 16, 40))
+      add("Pending_admin_districts", res$pending$districts, c(18, 34, 9, 12, 11, 24, 30, 32))
+      nt <- nrow(res$pending$rounds) + 3
+      writeData(wb, "Pending_admin_data", sprintf("Districts of the scope (Scope file) of rounds started between %s and %s (as of %s) with no admin record, or a record without the number vaccinated. Shown: rounds started in the last %d days, and older rounds with nothing received although an LQAS or IM exists. Districts still missing in rounds that were partly received: sheet Pending_admin_districts (a round with nothing received is pending as a whole). Not shown: %d older rounds with %d districts still without a figure (the share of complete districts of every round is in sheet Data_completeness).", format(from), format(to), format(res$pending$asof), res$pending$recent_days, res$pending$older_partial_rounds, res$pending$older_partial_districts), startRow = nt, startCol = 1)
+      if (nrow(res$pending$held)) writeData(wb, "Pending_admin_data", sprintf("Left out, on hold in the scope (not yet implemented, no admin data): %s", paste(head(res$pending$held$label, 12), collapse = "; ")), startRow = nt + 2, startCol = 1)
+      add("Pending_admin_slide", (res$pending$table_sheet %||% res$pending$table) %>% mutate(`Start date` = format(`Start date`, "%d %b %Y")), c(18, 40, 14, 14, 16, 26, 16))
+      if (!is.null(res$pending$name_matches) && nrow(res$pending$name_matches)) add("Pending_name_matches", res$pending$name_matches, c(18, 34, 9, 34, 34, 52, 8))
+      if (!is.null(res$pending$not_conducted) && nrow(res$pending$not_conducted)) add("Not_conducted_rounds", res$pending$not_conducted %>% mutate(`Round start` = format(`Round start`, "%d %b %Y")), c(18, 34, 9, 14, 11, 11, 52, 60, 14, 14, 14))
+      if (nrow(res$pending$omitted)) writeData(wb, "Pending_admin_data", sprintf("Not shown: %d older round(s) in the scope with admin records but no vaccinated figure: %s", nrow(res$pending$omitted), paste(head(res$pending$omitted$label, 12), collapse = "; ")), startRow = nt + 1, startCol = 1)
+    }, error = function(e) msg("Sheet Pending_admin_data not written:", conditionMessage(e)))
+  invisible(wb)
+}
+
+# what the figures are built on: the dates a reader needs before trusting an answer (sheet Data_as_of)
+data_stamp <- function(admin_path, adm, lqas_path, lqas_max, scope_path, im_path, from, to, mode) {
+  mt <- function(p) if (is.null(p) || length(p) == 0 || is.na(p) || !file.exists(p)) "n/a" else format(file.info(p)$mtime, "%Y-%m-%d %H:%M")
+  fl <- function(p) if (is.null(p) || length(p) == 0 || is.na(p)) "not found" else basename(p)
+  tibble(Item = c("Run date", "Run mode", "Period", "Admin file", "Admin file saved", "Admin records end", "LQAS file", "LQAS file saved", "LQAS results end", "Scope file", "Scope file saved", "IM file", "IM file saved"),
+         Value = c(format(Sys.Date()), mode, paste(format(from), "to", format(to)), fl(admin_path), mt(admin_path), format(suppressWarnings(max(adm$SIA_date, na.rm = TRUE))),
+                   fl(lqas_path), mt(lqas_path), ifelse(is.na(lqas_max), "n/a", format(lqas_max)), fl(scope_path), mt(scope_path), fl(im_path), mt(im_path)))
+}
+
+write_pending_workbook <- function(res, file, from, to) {
+  library(openxlsx)
+  wb <- createWorkbook(); hs <- createStyle(fontColour = "white", fgFill = COL$navy, textDecoration = "bold", halign = "center", valign = "center", wrapText = TRUE, border = "bottom")
+  add <- function(name, df, widths = NULL) {
+    addWorksheet(wb, name); writeData(wb, name, df, headerStyle = hs, withFilter = TRUE); freezePane(wb, name, firstRow = TRUE)
+    setColWidths(wb, name, cols = seq_len(ncol(df)), widths = if (is.null(widths)) "auto" else widths)
+  }
+  add("Data_as_of", res$stamp, c(24, 70))
+  add_pending_sheets(wb, add, res, from, to)
+  saveWorkbook(wb, file, overwrite = TRUE)
+}
+
 write_workbook <- function(res, file) {
   library(openxlsx)
   wb <- createWorkbook(); hs <- createStyle(fontColour = "white", fgFill = COL$navy, textDecoration = "bold", halign = "center", valign = "center", wrapText = TRUE, border = "bottom")
@@ -1563,23 +1601,13 @@ write_workbook <- function(res, file) {
       "Intensive support: score below the first band or below the second band and declining | Active watch | Focused fixes | Sustain gains | Validate data first (cross-cutting: N/E, limited evidence, or LQAS results not linked to the campaign)",
       "The standards in sheet Standards are working defaults to be confirmed by the technical team. Coverage (COV1) comes from the IM data; a campaign without IM results counts as not met."))
   add("README", readme, c(26, 120)); add("Reading_notes", reading_notes(res), c(24, 140))
+  if (!is.null(res$stamp)) add("Data_as_of", res$stamp, c(24, 70))
   add("Country_summary", res$country %>% transmute(Country = country, `Latest score` = latest_score, Band = as.character(band), Risk = as.character(risk), Trend = trend, `First score` = first_score, Change = change,
         `Latest campaign` = latest_response, Round = latest_round, `Latest date` = latest_date, `Evaluable campaigns` = n_eval, `Campaigns in period` = n_campaigns,
         Evidence = latest_evidence, Segment = segment, `Needs validation` = ifelse(needs_validation, "Yes", ""), `Indicators not met (latest)` = failed), c(22, 10, 14, 11, 24, 10, 9, 36, 8, 12, 11, 11, 10, 20, 11, 70))
   tryCatch(heat_rounds_sheet(wb, "Chart_by_round", res$country, res$long), error = function(e) msg("Sheet Chart_by_round not written:", conditionMessage(e)))
   tryCatch(summary_by_country_sheet(wb, "Summary_by_country", res$country, res$long, res$camp, res$geo), error = function(e) msg("Sheet Summary_by_country not written:", conditionMessage(e)))
-  if (!is.null(res$completeness) && nrow(res$completeness)) tryCatch(add("Data_completeness", res$completeness, c(18, 34, 9, 12, 10, 22, 22, 12, 46, 46, 60, 60, 44)), error = function(e) msg("Sheet Data_completeness not written:", conditionMessage(e)))
-  if (!is.null(res$pending) && nrow(res$pending$rounds)) tryCatch({
-      add("Pending_admin_data", res$pending$rounds, c(18, 34, 9, 12, 11, 11, 11, 15, 12, 11, 10, 44, 16, 16, 40))
-      add("Pending_admin_districts", res$pending$districts, c(18, 34, 9, 12, 11, 24, 30, 32))
-      nt <- nrow(res$pending$rounds) + 3
-      writeData(wb, "Pending_admin_data", sprintf("Districts of the scope (Scope file) of rounds started between %s and %s (as of %s) with no admin record, or a record without the number vaccinated. Shown: rounds started in the last %d days, and older rounds with nothing received although an LQAS or IM exists. Districts still missing in rounds that were partly received: sheet Pending_admin_districts (a round with nothing received is pending as a whole). Not shown: %d older rounds with %d districts still without a figure (the share of complete districts of every round is in sheet Data_completeness).", format(K$from), format(K$to), format(res$pending$asof), res$pending$recent_days, res$pending$older_partial_rounds, res$pending$older_partial_districts), startRow = nt, startCol = 1)
-      if (nrow(res$pending$held)) writeData(wb, "Pending_admin_data", sprintf("Left out, on hold in the scope (not yet implemented, no admin data): %s", paste(head(res$pending$held$label, 12), collapse = "; ")), startRow = nt + 2, startCol = 1)
-      add("Pending_admin_slide", (res$pending$table_sheet %||% res$pending$table) %>% mutate(`Start date` = format(`Start date`, "%d %b %Y")), c(18, 40, 14, 14, 16, 26, 16))
-      if (!is.null(res$pending$name_matches) && nrow(res$pending$name_matches)) add("Pending_name_matches", res$pending$name_matches, c(18, 34, 9, 34, 34, 52, 8))
-      if (!is.null(res$pending$not_conducted) && nrow(res$pending$not_conducted)) add("Not_conducted_rounds", res$pending$not_conducted %>% mutate(`Round start` = format(`Round start`, "%d %b %Y")), c(18, 34, 9, 14, 11, 11, 52, 60, 14, 14, 14))
-      if (nrow(res$pending$omitted)) writeData(wb, "Pending_admin_data", sprintf("Not shown: %d older round(s) in the scope with admin records but no vaccinated figure: %s", nrow(res$pending$omitted), paste(head(res$pending$omitted$label, 12), collapse = "; ")), startRow = nt + 1, startCol = 1)
-    }, error = function(e) msg("Sheet Pending_admin_data not written:", conditionMessage(e)))
+  add_pending_sheets(wb, add, res, K$from, K$to)
   if (!is.null(res$geo) && nrow(res$geo)) tryCatch(add("Campaign_geography", res$camp %>% select(key, Country = country, Campaign = Response, Round = Round_Add) %>% inner_join(res$geo, by = "key") %>% arrange(Country, Campaign, Round) %>%
         transmute(Country, Campaign, Round, `Type (geography)` = ifelse(geo_type == "", "not verified", geo_type), `Provinces in the country` = provinces_total, `Provinces that took part` = provinces_took_part, `Share %` = round(100 * share), `Districts in the data` = districts_in_data, `Districts found on the map` = districts_matched, `Type named in the campaign code` = siatype(Campaign), `Provinces not covered` = provinces_not_covered), c(18, 34, 9, 14, 12, 12, 9, 12, 12, 16, 70)),
       error = function(e) msg("Sheet Campaign_geography not written:", conditionMessage(e)))
@@ -2022,8 +2050,11 @@ build_pptx <- function(res, file, chdir) {
 
 # ----------------------------------------------------------------------------- 11. MAIN
 run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to = NULL, out_dir = NULL, title = NULL, zoom = NULL,
-                           make_pptx = TRUE, make_excel = TRUE, scope_file = NULL, im_file = NULL, lookup_file = NULL) {
+                           make_pptx = TRUE, make_excel = TRUE, scope_file = NULL, im_file = NULL, lookup_file = NULL, only = NULL, chart_ids = NULL) {
   t0 <- Sys.time()
+  # only = "pending": pending admin data, data completeness and not-conducted rounds only (workbook SIA_pending_admin.xlsx + chart 11), nothing else is built
+  # only = "charts": the charts listed in chart_ids (01 ... 11; NULL = all), no workbook, narrative or deck
+  want <- function(id) is.null(chart_ids) || any(id == chart_ids)
   # month names in English whatever the language of the computer (a French Windows printed "févr. 2026" and "23 oct. 2026"); restored when the run ends
   old_time <- Sys.getlocale("LC_TIME"); on.exit(try(Sys.setlocale("LC_TIME", old_time), silent = TRUE), add = TRUE)
   invisible(try(Sys.setlocale("LC_TIME", "C"), silent = TRUE))
@@ -2041,8 +2072,9 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   msg("Admin data:", admin_path); msg("LQAS data :", ifelse(is.na(lqas_path), "not found (LQAS indicators will be N/E)", lqas_path))
 
   adm <- load_admin(admin_path)
-  to   <- as_date_safe(to %||% CFG$period_to) %||% min(max(adm$SIA_date, na.rm = TRUE), Sys.Date())
-  from <- as_date_safe(from %||% CFG$period_from) %||% (floor_date(to, "quarter") %m-% months(3))
+  # the pending view looks at today and at the rounds of this year (not at the last admin date): a round that started after it is exactly what may be pending
+  to   <- as_date_safe(to %||% CFG$period_to) %||% (if (identical(only, "pending")) Sys.Date() else min(max(adm$SIA_date, na.rm = TRUE), Sys.Date()))
+  from <- as_date_safe(from %||% CFG$period_from) %||% (if (identical(only, "pending")) as.Date(sprintf("%s-01-01", format(to, "%Y"))) else (floor_date(to, "quarter") %m-% months(3)))
   msg(sprintf("Period %s to %s", from, to))
   prefixes <- prefix_table(adm)
   lqas <- tryCatch(load_lqas(lqas_path), error = function(e) { msg("LQAS file could not be read:", conditionMessage(e)); NULL })
@@ -2085,6 +2117,14 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   camp <- sc$camp; long <- sc$long
   compl <- tryCatch(data_completeness(camp, lqas, im), error = function(e) { msg("Data completeness table could not be built:", conditionMessage(e)); NULL })
   if (!is.null(compl)) msg(sprintf("Data completeness: %d rounds, %d to check (%d with admin figures missing, %d with IM or LQAS under another code or round, %d linked by date only)", nrow(compl), sum(nzchar(compl$`To check`)), sum(compl$`To check` == "admin figures missing"), sum(grepl("another code", compl$`To check`)), sum(grepl("date only", compl$`To check`))))
+  stamp <- data_stamp(admin_path, adm, lqas_path, lqas_max, scope_path, im_path, from, to, ifelse(is.null(only), "full review", only))
+  if (identical(only, "pending")) {
+    res <- list(pending = pend, completeness = compl, stamp = stamp)
+    write_pending_workbook(res, file.path(out_dir, "SIA_pending_admin.xlsx"), from, to); msg("Workbook written: SIA_pending_admin.xlsx")
+    if (!is.null(pend) && nrow(pend$rounds)) tryCatch(save_png(ch_pending_table(pend$rounds, pend$asof), file.path(chdir, "11_pending_admin_table.png"), 13, 0.5 * (nrow(pend$rounds) + 5.4)), error = function(e) msg("Pending admin table image failed:", conditionMessage(e)))
+    saveRDS(res, file.path(out_dir, "SIA_pending_admin.rds"))
+    msg(sprintf("Done (pending only) in %.0f s. Output folder: %s", as.numeric(difftime(Sys.time(), t0, units = "secs")), out_dir)); return(invisible(res))
+  }
   ct <- country_table(camp, long); pt <- period_tables(camp, long)
   K <- make_key_numbers(camp, units, ct, pt, from, to, lqas_max, long)
   zoom <- zoom %||% CFG$zoom_countries
@@ -2093,25 +2133,26 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   lt <- lqas_tables(lqas, camp, zoom, from, to, lookup)
   res <- list(title = CFG$title, admin_file = admin_path, lqas_file = if (is.na(lqas_path)) NULL else lqas_path, scope_file = if (is.na(scope_path) || is.null(scope)) NULL else scope_path, im_file = if (is.na(im_path) || is.null(im)) NULL else im_path, lookup_file = if (is.na(lk_path) || is.null(lookup)) NULL else lk_path, calendar = lookup, imq = im_quadrants(im, from, to), K = K, camp = camp, long = long, units = units, date_fixes = date_fixes,
               country = ct, periods = pt, messages = make_messages(K, ct, pt), decisions = make_decisions(ct, K), segments = segment_table(ct), lqas_t = lt, zoom = zoom, lqas_unmatched = NULL)
-  res$geo <- geo; res$pending <- pend; res$completeness <- compl
+  res$geo <- geo; res$pending <- pend; res$completeness <- compl; res$stamp <- stamp
   msg(sprintf("%d campaign rounds (%d evaluable, %d N/E, %d too small) in %d countries", K$n_campaigns, K$n_eval, K$n_ne, K$n_small, K$n_countries))
 
   span <- sprintf("%s to %s", format(from, "%b %Y"), format(to, "%b %Y"))
-  save_png(ch_ranking(ct, sprintf("Latest scorable campaign by country, %s", span)), file.path(chdir, "01_ranking_latest_score.png"), 8.6, max(4.2, 0.27 * K$n_countries_scored + 1.2))
-  save_png(ch_trend(ct), file.path(chdir, "02_trajectories.png"), 8, 5)
-  save_png(ch_pillar(pt), file.path(chdir, "03_indicators_by_period.png"), 7.6, 5.4)
-  save_png(ch_heat(ct, long), file.path(chdir, "04_indicator_heatmap.png"), 11.7, max(4.5, 0.26 * K$n_countries_scored + 1.6))
-  tryCatch(heat_rounds_files(ct, long, chdir), error = function(e) msg("By-round chart failed:", conditionMessage(e)))
-  { sm <- tryCatch(ch_segment_matrix(ct, long), error = function(e) { msg("Segment matrix failed:", conditionMessage(e)); NULL }); if (!is.null(sm)) save_png(sm, file.path(chdir, "10_support_groups_matrix.png"), 11.7, 5.3) }
-  save_png(ch_dq(camp, long), file.path(chdir, "05_data_quality.png"), 6.7, 4.7)
-  save_png(ch_refusal(camp), file.path(chdir, "08_refusals_lq4.png"), 8.6, max(4.2, 0.26 * nrow(latest_lqas_campaign(camp)) + 1.4))
-  save_png(ch_im(res$imq), file.path(chdir, "09_im_social_mobilisation_vs_coverage.png"), 9.2, 5.6)
-  if (!is.null(res$pending$rounds) && nrow(res$pending$rounds)) tryCatch(save_png(ch_pending_table(res$pending$rounds, res$pending$asof), file.path(chdir, "11_pending_admin_table.png"), 13, 0.5 * (nrow(res$pending$rounds) + 5.4)),
+  if (want("01")) save_png(ch_ranking(ct, sprintf("Latest scorable campaign by country, %s", span)), file.path(chdir, "01_ranking_latest_score.png"), 8.6, max(4.2, 0.27 * K$n_countries_scored + 1.2))
+  if (want("02")) save_png(ch_trend(ct), file.path(chdir, "02_trajectories.png"), 8, 5)
+  if (want("03")) save_png(ch_pillar(pt), file.path(chdir, "03_indicators_by_period.png"), 7.6, 5.4)
+  if (want("04")) save_png(ch_heat(ct, long), file.path(chdir, "04_indicator_heatmap.png"), 11.7, max(4.5, 0.26 * K$n_countries_scored + 1.6))
+  if (want("04")) tryCatch(heat_rounds_files(ct, long, chdir), error = function(e) msg("By-round chart failed:", conditionMessage(e)))
+  if (want("10")) { sm <- tryCatch(ch_segment_matrix(ct, long), error = function(e) { msg("Segment matrix failed:", conditionMessage(e)); NULL }); if (!is.null(sm)) save_png(sm, file.path(chdir, "10_support_groups_matrix.png"), 11.7, 5.3) }
+  if (want("05")) save_png(ch_dq(camp, long), file.path(chdir, "05_data_quality.png"), 6.7, 4.7)
+  if (want("08")) save_png(ch_refusal(camp), file.path(chdir, "08_refusals_lq4.png"), 8.6, max(4.2, 0.26 * nrow(latest_lqas_campaign(camp)) + 1.4))
+  if (want("09")) save_png(ch_im(res$imq), file.path(chdir, "09_im_social_mobilisation_vs_coverage.png"), 9.2, 5.6)
+  if (want("11") && !is.null(res$pending$rounds) && nrow(res$pending$rounds)) tryCatch(save_png(ch_pending_table(res$pending$rounds, res$pending$asof), file.path(chdir, "11_pending_admin_table.png"), 13, 0.5 * (nrow(res$pending$rounds) + 5.4)),
                                                                          error = function(e) msg("Pending admin table image failed:", conditionMessage(e)))
-  save_png(ch_lqas_all(lt), file.path(chdir, "06_lqas_passed_all.png"), 8.6, 5)
-  save_png(ch_lqas_zoom(lt, zoom), file.path(chdir, "07_lqas_passed_zoom.png"), 8.6, 5)
+  if (want("06")) save_png(ch_lqas_all(lt), file.path(chdir, "06_lqas_passed_all.png"), 8.6, 5)
+  if (want("07")) save_png(ch_lqas_zoom(lt, zoom), file.path(chdir, "07_lqas_passed_zoom.png"), 8.6, 5)
   msg("Charts written to", chdir)
 
+  if (identical(only, "charts")) { msg(sprintf("Done (charts only) in %.0f s. Output folder: %s", as.numeric(difftime(Sys.time(), t0, units = "secs")), out_dir)); return(invisible(res)) }
   if (make_excel) { write_workbook(res, file.path(out_dir, "SIA_review_results.xlsx")); msg("Workbook written") }
   write_narrative(res, file.path(out_dir, "SIA_review_narrative.html"), file.path(out_dir, "SIA_review_narrative.md")); msg("Narrative written")
   saveRDS(res, file.path(out_dir, "SIA_review_results.rds"))
@@ -2128,5 +2169,6 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
 
 if (sys.nframe() == 0L) {
   a <- parse_args(commandArgs(trailingOnly = TRUE))
-  invisible(run_sia_review(admin_file = a$admin, lqas_file = a$lqas, from = a$from, to = a$to, out_dir = a$out, title = a$title, zoom = a$zoom, scope_file = a$scope, im_file = a$im, lookup_file = a$lookup))
+  invisible(run_sia_review(admin_file = a$admin, lqas_file = a$lqas, from = a$from, to = a$to, out_dir = a$out, title = a$title, zoom = a$zoom, scope_file = a$scope, im_file = a$im, lookup_file = a$lookup,
+                           only = a$only, chart_ids = if (!is.null(a$chart)) trimws(strsplit(a$chart, ",")[[1]]) else NULL))
 }
