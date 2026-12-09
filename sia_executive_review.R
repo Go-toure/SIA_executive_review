@@ -257,7 +257,10 @@ load_scope <- function(path) {
 # status of every round in the scope of the pipeline (scope_.csv of the scope repository, richer than Scope.rds): on hold, test campaigns
 load_scope_status <- function(path) {
   if (is.na(path)) return(NULL)
-  x <- utils::read.csv(path, stringsAsFactors = FALSE, check.names = FALSE, colClasses = "character", encoding = "UTF-8"); names(x) <- sub("^\ufeff|^\u00EF\u00BB\u00BF", "", names(x))
+  # scope_.csv (refresh_dash_inputs) or Scope.rds of the dashboard (same columns): the deployed app has only the second
+  x <- if (grepl("\\.rds$", path, ignore.case = TRUE)) { y <- as.data.frame(readRDS(path), stringsAsFactors = FALSE); y[] <- lapply(y, as.character); y }
+       else utils::read.csv(path, stringsAsFactors = FALSE, check.names = FALSE, colClasses = "character", encoding = "UTF-8")
+  names(x) <- sub("^\ufeff|^\u00EF\u00BB\u00BF", "", names(x))
   need <- c("country", "response", "roundNumber", "round_on_hold", "campaign_on_hold")
   if (length(setdiff(need, names(x)))) { msg("Scope status file lacks column(s):", paste(setdiff(need, names(x)), collapse = ", ")); return(NULL) }
   flag <- function(v) toupper(as.character(v)) %in% c("TRUE", "T", "1")
@@ -1752,6 +1755,13 @@ write_pending_workbook <- function(res, file, from, to) {
   saveWorkbook(wb, file, overwrite = TRUE)
 }
 
+# The tables shown in the workbook (sheets Country_summary and Campaign_geography) and in the Executive Review tab of AFRO-Dash: one definition
+country_summary_table <- function(res) res$country %>% transmute(Country = country, `Latest score` = latest_score, Band = as.character(band), Risk = as.character(risk), Trend = trend, `First score` = first_score, Change = change,
+  `Latest campaign` = latest_response, Round = latest_round, `Latest date` = latest_date, `Evaluable campaigns` = n_eval, `Campaigns in period` = n_campaigns,
+  Evidence = latest_evidence, Segment = segment, `Needs validation` = ifelse(needs_validation, "Yes", ""), `Indicators not met (latest)` = failed)
+geography_table <- function(res) res$camp %>% select(key, Country = country, Campaign = Response, Round = Round_Add) %>% inner_join(res$geo, by = "key") %>% arrange(Country, Campaign, Round) %>%
+  transmute(Country, Campaign, Round, `Type (geography)` = ifelse(geo_type == "", "not verified", geo_type), `Provinces in the country` = provinces_total, `Provinces that took part` = provinces_took_part, `Share %` = round(100 * share), `Districts in the data` = districts_in_data, `Districts found on the map` = districts_matched, `Type named in the campaign code` = siatype(Campaign), `Provinces not covered` = provinces_not_covered)
+
 write_workbook <- function(res, file) {
   library(openxlsx)
   wb <- createWorkbook(); hs <- createStyle(fontColour = "white", fgFill = COL$navy, textDecoration = "bold", halign = "center", valign = "center", wrapText = TRUE, border = "bottom")
@@ -1771,9 +1781,7 @@ write_workbook <- function(res, file) {
       "The standards in sheet Standards are working defaults to be confirmed by the technical team. Coverage (COV1) comes from the IM data; a campaign without IM results counts as not met."))
   add("README", readme, c(26, 120)); add("Reading_notes", reading_notes(res), c(24, 140))
   if (!is.null(res$stamp)) add("Data_as_of", res$stamp, c(24, 70))
-  add("Country_summary", res$country %>% transmute(Country = country, `Latest score` = latest_score, Band = as.character(band), Risk = as.character(risk), Trend = trend, `First score` = first_score, Change = change,
-        `Latest campaign` = latest_response, Round = latest_round, `Latest date` = latest_date, `Evaluable campaigns` = n_eval, `Campaigns in period` = n_campaigns,
-        Evidence = latest_evidence, Segment = segment, `Needs validation` = ifelse(needs_validation, "Yes", ""), `Indicators not met (latest)` = failed), c(22, 10, 14, 11, 24, 10, 9, 36, 8, 12, 11, 11, 10, 20, 11, 70))
+  add("Country_summary", country_summary_table(res), c(22, 10, 14, 11, 24, 10, 9, 36, 8, 12, 11, 11, 10, 20, 11, 70))
   tryCatch(heat_rounds_sheet(wb, "Chart_by_round", res$country, res$long), error = function(e) msg("Sheet Chart_by_round not written:", conditionMessage(e)))
   tryCatch(summary_by_country_sheet(wb, "Summary_by_country", res$country, res$long, res$camp, res$geo), error = function(e) msg("Sheet Summary_by_country not written:", conditionMessage(e)))
   add_pending_sheets(wb, add, res, K$from, K$to)
@@ -1781,8 +1789,7 @@ write_workbook <- function(res, file) {
       add("Virus_by_country", virus_sheet_table(res$virus), c(22, 11, 10, 14, 14, 11, 11, 16, 14, 12, 12, 30, 9, 14, 11, 34))
       writeData(wb, "Virus_by_country", sprintf("Outbreak countries: a circulating vaccine-derived (cVDPV) or wild virus detected from %s to %s (12 months before the latest onset of the virus file). Covered = at least one round of the right vaccine (nOPV2 for type 2, bOPV for types 1 and 3) started in the detection's district after its onset; it does not tell whether the child was reached. 'District not found' = the district is not in the admin data. Covered %% is taken over the detections whose district was found. Shown beside the scores, not scored.", format(attr(res$virus, "from_onset") + 1), format(attr(res$virus, "last_onset"))), startRow = nrow(res$virus) + 3, colNames = FALSE)
     }, error = function(e) msg("Sheet Virus_by_country not written:", conditionMessage(e)))
-  if (!is.null(res$geo) && nrow(res$geo)) tryCatch(add("Campaign_geography", res$camp %>% select(key, Country = country, Campaign = Response, Round = Round_Add) %>% inner_join(res$geo, by = "key") %>% arrange(Country, Campaign, Round) %>%
-        transmute(Country, Campaign, Round, `Type (geography)` = ifelse(geo_type == "", "not verified", geo_type), `Provinces in the country` = provinces_total, `Provinces that took part` = provinces_took_part, `Share %` = round(100 * share), `Districts in the data` = districts_in_data, `Districts found on the map` = districts_matched, `Type named in the campaign code` = siatype(Campaign), `Provinces not covered` = provinces_not_covered), c(18, 34, 9, 14, 12, 12, 9, 12, 12, 16, 70)),
+  if (!is.null(res$geo) && nrow(res$geo)) tryCatch(add("Campaign_geography", geography_table(res), c(18, 34, 9, 14, 12, 12, 9, 12, 12, 16, 70)),
       error = function(e) msg("Sheet Campaign_geography not written:", conditionMessage(e)))
   add("Campaign_scores", res$camp %>% transmute(Country = country, Response, Round = Round_Add, Date = date, Period = period, Vaccine = vaccine, Districts = n_districts, Status = status, Score = score,
         `Indicators met` = n_yes, `Not met` = n_no, `N/E` = n_ne, Evidence = evidence, `Coverage %` = round(cov_total, 1), `Districts >= std % (admin, reference)` = round(share_ge95, 1), `IM districts` = im_n, `IM districts >= std` = im_n95, `IM districts >= std %` = round(im_share95, 1), `IM link` = im_src,
@@ -2249,17 +2256,18 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   t0 <- Sys.time()
   # only = "pending": pending admin data, data completeness and not-conducted rounds only (workbook SIA_pending_admin.xlsx + chart 11), nothing else is built
   # only = "charts": the charts listed in chart_ids (01 ... 13; NULL = all), no workbook, narrative or deck
+  # only = "data": the results object only (no file, no chart), for the AFRO-Dash app: res <- run_sia_review(only = "data", from = ..., to = ...)
   want <- function(id) is.null(chart_ids) || any(id == chart_ids)
   # month names in English whatever the language of the computer (a French Windows printed "févr. 2026" and "23 oct. 2026"); restored when the run ends
   old_time <- Sys.getlocale("LC_TIME"); on.exit(try(Sys.setlocale("LC_TIME", old_time), silent = TRUE), add = TRUE)
   invisible(try(Sys.setlocale("LC_TIME", "C"), silent = TRUE))
   if (!is.null(title)) CFG$title <<- title
   out_dir <- out_dir %||% CFG$out_dir
-  if (!dir.exists(out_dir)) {
+  if (identical(only, "data")) out_dir <- tempdir() else if (!dir.exists(out_dir)) {     # only = "data" (the AFRO-Dash app) writes nothing
     ok <- tryCatch(dir.create(out_dir, recursive = TRUE, showWarnings = FALSE), error = function(e) FALSE)
     if (!dir.exists(out_dir)) { out_dir <- file.path(getwd(), "SIA_review_output"); dir.create(out_dir, showWarnings = FALSE, recursive = TRUE) }
   }
-  chdir <- file.path(out_dir, "charts"); dir.create(chdir, showWarnings = FALSE)
+  chdir <- file.path(out_dir, "charts"); if (!identical(only, "data")) dir.create(chdir, showWarnings = FALSE)
   dirs <- c(out_dir, file.path(CFG$dashboard_dir, "input"), CFG$extra_dirs, file.path(getwd(), "input"), getwd())
   admin_path <- find_input(admin_file %||% CFG$admin_file, c("AFRO_admin_data.xlsx", "AFRO_admin_data.rds"), dirs)
   if (is.na(admin_path)) stop("AFRO_admin_data.xlsx / .rds not found. Use --admin <file> or put it in ", out_dir)
@@ -2306,7 +2314,7 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
   sc <- score_campaigns(units, lqas, prefixes, lqas_max, scope, im)
   geo <- tryCatch(campaign_geography(units, find_input(NULL, "africa_provinces_simplified.rds", dirs), find_input(NULL, "africa_districts_simplified.rds", dirs), CFG$nid_min_share),
                   error = function(e) { msg("NID / sNID could not be determined from the geography:", conditionMessage(e)); NULL })
-  st_path <- find_input(NULL, "scope_.csv", c(CFG$scope_status_dirs, dirs))
+  st_path <- find_input(NULL, "scope_.csv", c(CFG$scope_status_dirs, dirs)); if (is.na(st_path) && !is.na(scope_path)) st_path <- scope_path     # no scope_.csv (deployed app): the status columns of Scope.rds
   scope_status <- tryCatch(load_scope_status(st_path), error = function(e) { msg("Scope status (rounds on hold) could not be read:", conditionMessage(e)); NULL })
   msg("Scope status (rounds on hold):", ifelse(is.na(st_path) || is.null(scope_status), "scope_.csv not found: rounds on hold cannot be left out", st_path))
   shape_geo <- tryCatch(load_shape_geo(find_input(NULL, "africa_districts_simplified.rds", dirs)), error = function(e) { msg("Shapefile could not be read for the district matching:", conditionMessage(e)); NULL })
@@ -2338,6 +2346,12 @@ run_sia_review <- function(admin_file = NULL, lqas_file = NULL, from = NULL, to 
               country = ct, periods = pt, messages = make_messages(K, ct, pt), decisions = make_decisions(ct, K), segments = segment_table(ct), lqas_t = lt, zoom = zoom, lqas_unmatched = NULL)
   res$geo <- geo; res$pending <- pend; res$completeness <- compl; res$stamp <- stamp; res$virus <- vc
   msg(sprintf("%d campaign rounds (%d evaluable, %d N/E, %d too small) in %d countries", K$n_campaigns, K$n_eval, K$n_ne, K$n_small, K$n_countries))
+
+  # only = "data": everything is computed and returned (scores, geography, pending admin data, completeness, virus view) but nothing is drawn or written. Used by the Executive Review tab of AFRO-Dash.
+  if (identical(only, "data")) {
+    res$camp <- camp; res$long <- long; res$vir <- vir; res$adm <- adm; res$from <- from; res$to <- to
+    msg(sprintf("Done (data only) in %.0f s.", as.numeric(difftime(Sys.time(), t0, units = "secs")))); return(invisible(res))
+  }
 
   span <- sprintf("%s to %s", format(from, "%b %Y"), format(to, "%b %Y"))
   if (want("01")) save_png(ch_ranking(ct, sprintf("Latest scorable campaign by country, %s", span)), file.path(chdir, "01_ranking_latest_score.png"), 8.6, max(4.2, 0.27 * K$n_countries_scored + 1.2))

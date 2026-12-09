@@ -46,3 +46,10 @@ Report dates that fall before the campaign ("date error") are corrected when the
 - Chart 11: each orange bar is the share of the round's districts still without an admin record (pending / districts in scope); a full bar = nothing received yet; the grey track is the whole round.
 - The sheet `Data_as_of` (in the full workbook and in the pending workbook) lists the run date, the period, the files used and the end date of the admin records and of the LQAS results. The chat reads it to say how old the figures are.
 - The chat reads any sheet with the tool `review_sheet` and any chart with `review_chart`; the standards and their confirmation status are in `catalog/review_standards.json` of the agent repository (`python tools/review_tools.py --check` compares them with `CFG`).
+
+## Data-only mode and the AFRO-Dash tab (9 Dec 2026)
+
+- `run_sia_review(only = "data")` computes everything (scores, geography, pending admin data, completeness, virus view) and returns the results list with `vir` and `adm` for the timelines; it writes no file and draws no chart.
+- The AFRO-Dash app has a copy of this script (`AFRO-Dash/sia_review_engine.R`) and an Executive Review page that runs this mode on a button. After editing this script run `python tools/sync_to_dash.py` in the agent repository and commit the copy.
+- `country_summary_table()` and `geography_table()` are shared by the workbook and the app.
+- When `scope_.csv` is not found, the status of rounds on hold is read from `Scope.rds`.
